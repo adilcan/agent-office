@@ -1,0 +1,7 @@
+{
+  "uuid": "agent-office@adilcan.github.io",
+  "name": "Agent Office pin",
+  "description": "Keeps the Agent Office window (io.github.adilcan.AgentOffice) on top and on every workspace.",
+  "shell-version": ["50"],
+  "version": 1
+}

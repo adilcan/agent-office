@@ -1,0 +1,138 @@
+# Agent Office
+
+A small always-visible GTK4 window that shows every live [Claude Code](https://claude.com/claude-code)
+session on your machine as an animated pixel character: who is working, who is idle, who
+waits on you — with what each one is doing, its context %, CPU/RAM and an inbox of things
+that need your attention.
+
+![Terminal look](docs/terminal.png)
+
+| Orbital Lab look | The original critters |
+| --- | --- |
+| ![Orbital Lab](docs/orbital.png) | ![Critters](docs/critters.png) |
+
+All screenshots show the built-in demo office (`--demo`), not real sessions.
+
+## What it does
+
+- One character per session: typing while busy, coffee while idle, asleep after 20 minutes,
+  waving when it waits on you (permission prompt or a question).
+- Per session: what it is doing, its last reply, your last ask, context %, CPU and RAM of
+  its process tree.
+- Header: 5-hour / 7-day usage, machine CPU and RAM, a small CPU graph.
+- Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`.
+- Click a session → its terminal tab comes to the front (Ptyxis, via AT-SPI). Click an inbox
+  row → its link or its session.
+- Two looks (`Terminal`, `Orbital Lab`) and two casts (`Claudes`, `Critters`), switched live
+  from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
+- The X button only minimizes; quit from the palette menu.
+- Your personal bot, a cloud on a throne, opens the ChatGPT desktop app when clicked and says "WE MAJOR"
+  every five minutes. It is a mascot; it has no other job.
+
+It is read-only: it polls local files every 2 s, makes no network calls, calls no LLM, and
+never opens session transcripts.
+
+## Try it
+
+Needs Linux, Python 3 and GTK 4 with PyGObject (`python3-gi`, `gir1.2-gtk-4.0`, `python3-cairo`).
+
+```sh
+python3 app.py --demo                      # a made-up office, reads nothing
+python3 mock.py out.png --demo             # the same office rendered to a PNG
+python3 mock.py out.png --demo --theme orbital --cast critters
+```
+
+## How it works
+
+`app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
+drawing, `office/themes/` the looks, `focus.py` the tab switcher.
+
+The window does not find the sessions by itself. A small status writer of your own (a cron
+job, a hook, a script — not part of this repository) writes two JSON files into
+`~/.local/state/agent-office/` (override with `AGENT_OFFICE_STATE`):
+
+`status.json`
+
+```json
+{
+  "updated": 1766300000.0,
+  "usage": {
+    "five_hour": {"used_percentage": 37, "resets_at": "2026-01-01T13:00:00+00:00"},
+    "seven_day": {"used_percentage": 52, "resets_at": "2026-01-04T09:00:00+00:00"}
+  },
+  "sessions": [
+    {
+      "name": "api-refactor",
+      "pid": 12345,
+      "sid": "session-uuid",
+      "cwd": "/path/of/the/session",
+      "status": "busy",
+      "context": 58,
+      "asks_you": false,
+      "doing": "Bash: pytest tests/api -q",
+      "doing_ts": 1766299990.0,
+      "last_ask": "split the handlers module",
+      "last_reply": "Moved the routes; running the suite.",
+      "end_ts": 1766299000.0,
+      "human_ts": 1766298000.0,
+      "todo": "Update the imports", "todo_done": 2, "todo_total": 5
+    }
+  ]
+}
+```
+
+Only `name`, `pid`, `sid` and `status` (`busy` | `idle` | `waiting`) matter; everything else
+is optional. Sessions whose `pid` is gone are skipped.
+
+`pending.json` (optional)
+
+```json
+{"items": [{"id": "1", "kind": "slack", "who": "Dana (DM)", "what": "wants an OK on the rollout plan",
+            "since": "2026-01-01T09:30", "link": "https://example.com/the-message"}]}
+```
+
+`kind` is `slack`, `gmail` or `session`; `since` is epoch seconds or an ISO date.
+
+Two more optional sources sharpen the picture between writes of `status.json`:
+
+- the context cache of the claude-hud statusline
+  plugin (context % within seconds; the file name is a hash of the transcript path, the
+  transcript itself is never opened);
+- `$XDG_RUNTIME_DIR/claude-tabs/<pid>.bell` (exists while a permission prompt waits) and
+  `<pid>.notified` (touched at every turn end), if a notification hook of yours writes them.
+
+The session named `SUPERVISOR` (change with `AGENT_OFFICE_COORDINATOR`) is drawn as the
+coordinator: first in line, in orange. The compact button writes
+`requests/<ts>.json` (`{"action":"compact","session","sid","pid","ts"}`) into the state
+directory for such a coordinator to pick up and answer with `<ts>.saved`
+(`{"ok":true}`); without one, ignore the button.
+
+## Install
+
+```sh
+git clone https://github.com/adilcan/agent-office ~/agent-office
+systemd-run --user --unit=agent-office --collect -p MemoryMax=300M python3 ~/agent-office/app.py
+```
+
+- Settings (look, cast, window size): `~/.config/agent-office/settings.json`.
+- Launcher / autostart: a `.desktop` file named `io.github.adilcan.AgentOffice.desktop` with
+  the command above as `Exec=`, in `~/.local/share/applications/` and/or `~/.config/autostart/`.
+- Always on top (GNOME, Wayland): link `extension/` to
+  `~/.local/share/gnome-shell/extensions/agent-office@adilcan.github.io`, log in again and enable
+  it. It was written for GNOME Shell 50. Without it: right-click the window → "Always on Top".
+- `kill -USR1 <pid>` writes `$XDG_RUNTIME_DIR/agent-office/snapshot.png`.
+- From outside: `gapplication action io.github.adilcan.AgentOffice theme "'orbital'"`, `cast "'critters'"`, `quit`.
+
+Tested on Ubuntu 26.04, GNOME 50 on Wayland, with Ptyxis as the terminal. About 3 % of one core
+while visible, none while hidden, about 100 MB of memory.
+
+## Notes
+
+- A PNG from `mock.py` without `--demo`, or a snapshot of the real window, holds your sessions'
+  texts. Keep those to yourself.
+- The "Claudes" cast is fan art after the Claude Code mascot. This project is not affiliated
+  with Anthropic or OpenAI.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
