@@ -1,0 +1,10 @@
+[Unit]
+Description=Slack/Gmail check: every 5 min 09:00-19:55, every 30 min otherwise
+
+[Timer]
+OnCalendar=*-*-* 09..19:00/5:00
+OnCalendar=*-*-* 20..23,00..08:00/30:00
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,203 @@
+#!/usr/bin/python3 -I
+"""Headless Slack/Gmail check for the Supervisor (claude-checker.timer: every 5 min 09-20, every 30 min otherwise).
+
+Runs a fresh `claude -p` (Sonnet, no session saved, only ToolSearch + read-only Slack/Gmail tools,
+dontAsk → anything else is denied), asks for messages that need the user since the last run, and
+writes non-empty results to ~/.local/state/claude-supervisor/inbox/<ts>.json, which claude-watch
+turns into a "finding" event for the Supervisor. Seen message ids are kept (last 1000) so nothing
+is reported twice. Each run's tokens/cost go to checker/runs.jsonl (last 2000 lines kept).
+Written 2026-12-17.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(HOME, ".local", "state", "claude-supervisor")
+DIR = os.path.join(STATE, "checker")
+CSTATE = os.path.join(DIR, "state.json")
+RUNS = os.path.join(DIR, "runs.jsonl")
+SCHEMA = os.path.join(DIR, "schema.json")
+INBOX = os.path.join(STATE, "inbox")
+STATUS = os.path.join(STATE, "status.json")
+PENDING = os.path.join(STATE, "pending.json")        # items waiting on him, kept by SUPERVISOR (Agent Office board)
+RESOLVED = os.path.join(STATE, "pending-resolved.jsonl")
+
+# other MCP servers: denied so their tools don't even appear in the deferred list (smaller, cheaper context)
+DENY = ["mcp__<your_other_server>__*", "mcp__claude_ai_Atlassian__*", "mcp__claude_ai_Atlassian_MCP__*",
+        "mcp__claude_ai_Google_Drive__*", "mcp__claude_ai_Google_Sheets__*", "mcp__claude_ai_Claude_Docs__*",
+        "mcp__claude-artifacts__*", "mcp__claude_ai_Google_Calendar__*",
+        "mcp__claude_ai_Claude_Data__*", "mcp__claude_ai_Meetings__*",
+        # write tools of the two we use (belt and braces: dontAsk already denies anything not allowed)
+        "mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_send_message_draft",
+        "mcp__claude_ai_Slack__slack_schedule_message", "mcp__claude_ai_Gmail__send_message",
+        "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Gmail__reply", "mcp__claude_ai_Gmail__forward",
+        "mcp__claude_ai_Gmail__trash_thread", "mcp__claude_ai_Gmail__trash_message"]
+
+READ_TOOLS = [
+    "ToolSearch",
+    "mcp__claude_ai_Slack__slack_search_public_and_private",
+    "mcp__claude_ai_Slack__slack_read_thread",
+    "mcp__claude_ai_Slack__slack_read_channel",
+    "mcp__claude_ai_Slack__slack_read_user_profile",
+    "mcp__claude_ai_Slack__slack_search_users",
+    "mcp__claude_ai_Gmail__search_threads",
+    "mcp__claude_ai_Gmail__get_thread",
+    "mcp__claude_ai_Gmail__get_message",
+]
+
+# ---- adapt these to yourself (placeholders; the checker refuses to run until they are set) ----
+USER_NAME = "<USER_FULL_NAME>"
+USER_ROLE = "<ROLE at COMPANY, e.g. backend lead at example.com>"
+SLACK_UID = "<SLACK_USER_ID>"                         # your own Slack member id (U...)
+COMPANY_DOMAIN = "<COMPANY_DOMAIN>"                   # e.g. example.com
+ALERT_CHANNELS = "#<alert-channel-1> (<SLACK_CHANNEL_ID>), #<alert-channel-2> (<SLACK_CHANNEL_ID>)"
+LANGUAGE = "English"                                  # language of the finding summaries
+DEV_CHANNEL = "#<team-channel> (<SLACK_CHANNEL_ID>)"  # where colleagues report problems you would own
+
+PROMPT = """You are a read-only inbox checker for {user} ({role}; Slack user id {uid}).
+Find messages since {since_iso} (unix {since}) that {user} should know about. Be quick and economical: few tool calls.
+
+0. Turn 1: call ToolSearch ONCE with query "select:mcp__claude_ai_Slack__slack_search_public_and_private,mcp__claude_ai_Slack__slack_read_thread,mcp__claude_ai_Slack__slack_read_channel,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread".
+   Turn 2: run the searches AND the channel reads below IN PARALLEL in one turn. Then read threads
+   only if needed, then answer.
+1. Slack: search with mcp__claude_ai_Slack__slack_search_public_and_private:
+   a) direct messages and group DMs to them: query "to:<@{uid}> after:{day}"
+   b) mentions of them: query "<@{uid}> after:{day}"
+   Keep only messages newer than unix {since}, not written by them, not in the seen list.
+   The search only returns messages TO them, never their replies. Before keeping a candidate, read the rest of that
+   conversation after it (slack_read_channel on the DM/channel with oldest = the message ts, or slack_read_thread for
+   a thread; one read per conversation, at most 4 reads). If they already replied after it and nothing new was asked
+   after their reply, it is NOT a finding.
+1c. Alert channels (ALWAYS read, even if nothing else is found): mcp__claude_ai_Slack__slack_read_channel with
+   oldest = {since} on each of: {alert_channels}.
+   Every alert that FIRED in the window and was not RESOLVED later in the same read is a finding: one finding per
+   distinct alert (alert name + host/target), id = "<channel>:<ts>" of its latest firing message, where = channel name,
+   from = the bot/alert source. Fired-and-resolved in the window → not a finding. urgency "urgent" for critical /
+   prod-down / security severity, else "normal".
+1d. {dev_channel}: slack_read_channel with oldest = {since}. A finding only if someone reports a problem they would
+   own given their role (ADAPT this list): something down, slow or unreachable, 5xx/timeouts, deploy/CI broken,
+   DB/cache/queue, DNS, certificates, VPN, servers, cloud accounts. Feature/product discussion is not.
+2. Gmail: mcp__claude_ai_Gmail__search_threads with query "in:inbox after:{since} -category:promotions -category:social -category:updates".
+   Skip threads whose last message is from them (already answered). Skip newsletters, marketing and routine automated mail. Keep mail from people, customers, partners, banks, and
+   security/billing/abuse alerts from cloud/SaaS providers.
+3. A finding is something they would want to read or act on: a question or request to them, a decision they are part of,
+   an incident or outage, a customer/partner issue, security, billing. A message in a channel (not a DM) counts ONLY if it
+   @mentions them, replies to THEM in a thread, or reports a problem they owns (see 1d); other channel discussion between
+   people is never a finding, even if they took part earlier. Not: chit-chat,
+   "thanks", messages already resolved
+   in the same thread, bot noise, and messages where the other person only acknowledges or says they will look into /
+   do something themselves ("I will take a look", "ok", "I will handle it") without asking them anything.
+4. For each finding, put the exact name of one of these open Claude sessions in "session" only if the message is
+   clearly about that session's topic (same system/project, not just a loosely similar word), else null: {sessions}
+5. summary/why in {language}, one sentence each, plain and specific (who wants what). urgency "urgent" only for prod outage,
+   security incident, or a person explicitly waiting on them right now.
+6. inspected_ids: the ids (Slack message ts with channel, e.g. "C123:1797490000.123", or Gmail thread id) of every message
+   you looked at, findings or not.
+7. Open items that still wait on them (SUPERVISOR's list): {pending}
+   For each, decide whether it is DONE: Slack ref "<channel>:<ts>" → read that conversation after ts (slack_read_channel
+   oldest = ts, or slack_read_thread): done if they replied/acted, or the other person says it is sent/done/solved
+   ("sent it", "done", "ok, solved"). Gmail ref = thread id → get_thread: done if the last message is from them
+   or from another {domain} person who answered it. Also done if a NEW message you already read in steps 1-2 shows it
+   (e.g. "I sent the mail" in a DM). One read per item, at most 4; when unsure it is NOT done. List done ones in
+   "resolved" with how ({language}, one short phrase). No open items → resolved = [].
+Already seen ids (skip them): {seen}
+Return only the structured output."""
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def main():
+    if "<" in SLACK_UID + USER_NAME + ALERT_CHANNELS + DEV_CHANNEL + COMPANY_DOMAIN:
+        sys.exit("claude-checker: set USER_NAME / SLACK_UID / channels at the top of this file first")
+    os.makedirs(INBOX, exist_ok=True)
+    test = os.environ.get("CHECKER_TEST") == "1"
+    st = {} if test else load(CSTATE, {})
+    start = time.time()
+    since = st.get("last_ok") or (start - 2 * 3600)
+    since = max(since - 120, start - 24 * 3600)  # 2 min overlap; never look back more than a day
+    seen = st.get("seen", [])
+    sessions = [r["name"] for r in load(STATUS, {}).get("sessions", [])
+                if r.get("human_ts") and (r.get("name") or "").lower() != "supervisor"]
+    open_items = [{k: i.get(k) for k in ("id", "kind", "ref", "who", "what", "since")}
+                  for i in load(PENDING, {}).get("items", []) if i.get("kind") in ("slack", "gmail") and i.get("ref")]
+    prompt = PROMPT.format(uid=SLACK_UID, user=USER_NAME, role=USER_ROLE, domain=COMPANY_DOMAIN, language=LANGUAGE,
+                           alert_channels=ALERT_CHANNELS, dev_channel=DEV_CHANNEL, since=int(since),
+                           since_iso=datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M %Z") or "",
+                           day=(datetime.fromtimestamp(since) - timedelta(days=1)).strftime("%Y-%m-%d"),
+                           sessions=json.dumps(sessions, ensure_ascii=False), seen=json.dumps(seen[-200:]),
+                           pending=json.dumps(open_items, ensure_ascii=False))
+    cmd = ["claude", "-p", "--model", "sonnet", "--no-session-persistence", "--tools", "ToolSearch",
+           "--permission-mode", "dontAsk", "--allowedTools", *READ_TOOLS, "--disallowedTools", *DENY,
+           # no hooks: a PreToolUse LLM permission classifier sometimes answers "ask" on these read-only Slack reads, and in
+           # dontAsk mode an ask is a deny (mention search + alert channel reads were blocked). The read-only
+           # allowlist + write-tool denylist above already bound what this run can do.
+           "--settings", '{"disableAllHooks": true}',
+           "--json-schema", open(SCHEMA).read(), "--output-format", "json", prompt]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=DIR)
+        out = json.loads(p.stdout)
+    except Exception as e:
+        print(f"checker failed: {e!r}", file=sys.stderr)
+        sys.exit(1)
+    u = out.get("usage") or {}
+    run = {"ts": int(start), "secs": round(time.time() - start), "turns": out.get("num_turns"),
+           "in": u.get("input_tokens", 0), "cache_read": u.get("cache_read_input_tokens", 0),
+           "cache_write": u.get("cache_creation_input_tokens", 0), "out": u.get("output_tokens", 0),
+           "cost": out.get("total_cost_usd"), "error": out.get("is_error")}
+    res = out.get("structured_output") or {}
+    run["findings"] = len(res.get("findings", []))
+    if test:
+        print(json.dumps(run))
+        for f in res.get("findings", []):
+            print("-", f.get("from"), "|", f.get("where"), "|", f.get("summary"))
+        for r in res.get("resolved", []):
+            print("resolved:", r.get("id"), "|", r.get("how"))
+        return
+    with open(RUNS, "a") as f:
+        f.write(json.dumps(run) + "\n")
+    lines = open(RUNS).read().splitlines()
+    if len(lines) > 2000:
+        with open(RUNS, "w") as f:
+            f.write("\n".join(lines[-2000:]) + "\n")
+    if out.get("is_error") or not isinstance(res, dict) or "findings" not in res:
+        print(f"checker: no structured output ({out.get('subtype')}): {str(out.get('result'))[:300]}", file=sys.stderr)
+        sys.exit(1)
+    done = {r.get("id"): r.get("how", "") for r in res.get("resolved", []) if r.get("id")}
+    if done:  # close the loop: drop handled items from SUPERVISOR's pending list, keep an audit trail
+        pend = load(PENDING, {"items": []})
+        gone = [i for i in pend.get("items", []) if i.get("id") in done]
+        pend["items"] = [i for i in pend.get("items", []) if i.get("id") not in done]
+        pend["updated"] = time.time()
+        save(PENDING, pend)
+        with open(RESOLVED, "a") as f:
+            for i in gone:
+                f.write(json.dumps({"ts": int(start), "id": i["id"], "what": i.get("what"), "how": done[i["id"]]},
+                                   ensure_ascii=False) + "\n")
+    new = [f for f in res["findings"] if f.get("id") not in seen]
+    seen = (seen + [i for i in res.get("inspected_ids", []) if i not in seen] + [f["id"] for f in new if f["id"] not in seen])[-1000:]
+    st.update(last_ok=start, seen=seen)
+    save(CSTATE, st)
+    if new:
+        save(os.path.join(INBOX, f"{int(start)}.json"), {"ts": start, "findings": new})
+    print(f"findings={len(new)} turns={run['turns']} cost={run['cost']}")
+
+
+if __name__ == "__main__":
+    main()

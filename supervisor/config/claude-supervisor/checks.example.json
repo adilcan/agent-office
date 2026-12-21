@@ -1,0 +1,4 @@
+[
+  {"session": "<SESSION NAME A>", "hours": "8-22", "window_h": 1, "task": "<What to check, read-only: e.g. is service X healthy — error rate, 429s, queue backlog, quota.>"},
+  {"session": "<SESSION NAME B>", "hours": [1, 11], "window_h": 3, "task": "<e.g. did the nightly import arrive and succeed; any missing / duplicate day.>"}
+]

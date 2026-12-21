@@ -1,0 +1,51 @@
+#!/bin/bash
+# Prune old Claude Code native binaries (~315 MB each) from ~/.local/share/claude/versions.
+# The built-in updater leaves old versions behind (2026-12: they piled up), so this runs daily
+# from claude-versions-prune.timer (systemd --user).
+#
+# Keeps: the version ~/.local/bin/claude points to, every version a live process is running
+# (/proc/*/exe), and the newest KEEP_PREV versions below current as rollback. Deletes the rest, and
+# drops lock files in ~/.local/state/claude/locks whose version or pid is gone.
+#   claude-versions-prune        delete
+#   claude-versions-prune -n     dry run
+set -uo pipefail
+
+KEEP_PREV=1
+VDIR="$HOME/.local/share/claude/versions"
+LDIR="$HOME/.local/state/claude/locks"
+DRY=0; [ "${1:-}" = "-n" ] && DRY=1
+[ -d "$VDIR" ] || exit 0
+
+declare -A keep
+cur=$(readlink -f "$HOME/.local/bin/claude" 2>/dev/null)
+[ -n "$cur" ] && keep[$(basename "$cur")]=current
+for e in /proc/[0-9]*/exe; do
+  t=$(readlink "$e" 2>/dev/null) || continue
+  t=${t% (deleted)}
+  [ "${t%/*}" = "$VDIR" ] && keep[${t##*/}]=running
+done
+n=0
+for v in $(ls -1 "$VDIR" | sort -rV); do   # newest non-current versions = rollback
+  [ "$VDIR/$v" = "$cur" ] && continue
+  [ $n -ge $KEEP_PREV ] && break
+  n=$((n + 1)); [ -z "${keep[$v]:-}" ] && keep[$v]=rollback
+done
+
+freed=0
+for v in $(ls -1 "$VDIR" | sort -V); do
+  if [ -n "${keep[$v]:-}" ]; then echo "keep   $v (${keep[$v]})"; continue; fi
+  sz=$(stat -c %s "$VDIR/$v"); freed=$((freed + sz))
+  echo "delete $v ($((sz / 1048576)) MB)"
+  [ $DRY = 1 ] || rm -f -- "$VDIR/$v"
+done
+
+if [ -d "$LDIR" ]; then
+  for l in "$LDIR"/*.lock; do
+    [ -e "$l" ] || continue
+    b=$(basename "$l" .lock); v=${b%%#*}; pid=${b#*#}; [ "$pid" = "$b" ] && pid=""
+    if [ ! -e "$VDIR/$v" ] || { [ -n "$pid" ] && [ ! -d "/proc/$pid" ]; }; then
+      echo "stale lock $b"; [ $DRY = 1 ] || rm -f -- "$l"
+    fi
+  done
+fi
+echo "freed $((freed / 1048576)) MB$([ $DRY = 1 ] && echo ' (dry run)')"

@@ -1,0 +1,11 @@
+{"updated": 1700000000.0,
+ "sessions": [
+  {"name": "Example topic", "pid": 12345, "sid": "00000000-0000-0000-0000-000000000000", "status": "idle",
+   "waitingFor": null, "where": "ptyxis", "context": 42, "last_human": "10:05", "last_turn_end": "10:12",
+   "human_ts": 1699999500.0, "end_ts": 1699999920.0, "cwd": "/home/user", "asks_you": true,
+   "last_ask": "check the deploy", "last_reply": "Deploy is green. Should I also restart the workers?",
+   "doing": "Bash: Show working tree status", "doing_ts": 1699999900.0, "todo": "Running tests", "todo_done": 2, "todo_total": 5}
+ ],
+ "usage": {"updated_at": "2026-01-01T10:12:00Z",
+           "five_hour": {"used_percentage": 37, "resets_at": "2026-01-01T13:00:00Z"},
+           "seven_day": {"used_percentage": 61, "resets_at": "2026-01-05T08:00:00Z"}}}

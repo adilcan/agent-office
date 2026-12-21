@@ -1,0 +1,7 @@
+[Unit]
+Description=Prune old Claude Code binaries in ~/.local/share/claude/versions
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/claude-versions-prune
+Nice=19

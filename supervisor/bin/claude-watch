@@ -1,0 +1,628 @@
+#!/usr/bin/python3 -I
+"""Local, LLM-free watcher for the Claude Code sessions on this workstation (feeds the Supervisor session).
+
+  claude-watch scan          one pass (claude-watch.timer, every minute): read sessions,
+                             transcripts, HUD caches, usage, checker inbox → status.json + new events
+  claude-watch wait [SEC]    block until undelivered events exist (or SEC, default 0 = forever),
+                             print them as JSON lines and mark them delivered. The Supervisor runs
+                             this with run_in_background so it is woken only when something happens.
+  claude-watch status        one line per session (for "status?")
+  claude-watch events [N]    last N events (delivered or not)
+  claude-watch human [SINCE] [WORD]  his own messages to all sessions since SINCE (HH:MM, unix ts, or minutes; default 60),
+                             optionally only those containing WORD — "did he already hand this to a session?"
+
+Events (each emitted once; keys in seen.json):
+  waiting    a session is blocked on a permission prompt / question (status waiting) for >= 1 min,
+             or rang the tab bell without that status for >= 15 min
+  your_move  a session ended its turn with a question to the user >= 15 min ago, no reply since
+  context    a session's context (HUD %) >= 70 (re-armed after it falls below 50, e.g. compaction)
+  usage      5-hour or 7-day plan usage >= 80 / >= 95 (once per reset window)
+  finding    Slack/Gmail findings from claude-checker (FINDING_HOLD can delay non-urgent ones; 0 = at once)
+  pinned     a pinned session (Supervisor / General problems) is not running
+  morning    once a day at/after 08:50: queued night items + today's calendar + what waits on him
+  checkin    12:00 / 15:00 / 18:00 / 21:00: look back/ahead 3 h (calendar, finished sessions)
+  check      a scheduled topic check is due for a session (checks.json: session, hours "8-22" or [1, 11],
+             window_h, task); once per slot, only while that session is idle and not engaged —
+             retried every scan until the slot's window ends
+Nudge sound (not an event): when something has waited on him >= 15 min without a reply — a session
+waiting (prompt/question/bell) or asking him a question (asks_you), SUPERVISOR included, or a pending.json
+Slack/Gmail item — play ~/Music/system/nudge.mp3 once per item (one sound per scan); skipped (still marked)
+19:00-10:00 and while the screen is locked. Played items are kept in seen.json fired ("nudge:…"), plays logged to nudge.log.
+Only human-typed messages (transcript origin.kind == "human", local or Remote Control) count as
+the user's; messages from other sessions don't. The Supervisor session itself is not reported.
+Written 2026-12-17.
+"""
+import fcntl
+import glob
+import hashlib
+import json
+import re
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(HOME, ".local", "state", "claude-supervisor")
+EVENTS = os.path.join(STATE, "events.jsonl")
+SEEN = os.path.join(STATE, "seen.json")
+STATUS = os.path.join(STATE, "status.json")
+USAGE = os.path.join(STATE, "usage.json")          # written by claude-hud (externalUsageWritePath)
+INBOX = os.path.join(STATE, "inbox")                # written by claude-checker
+HUD_CTX = os.path.join(HOME, ".claude", "plugins", "claude-hud", "context-cache")
+BELLS = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "claude-tabs")
+PINNED = os.path.join(HOME, ".config", "claude-tabs", "pinned.json")
+CHECKS = os.path.join(HOME, ".config", "claude-supervisor", "checks.json")  # scheduled topic checks
+REQS = os.path.join(STATE, "requests")               # Agent Office buttons (compact) -> SUPERVISOR
+ENGAGED = 10 * 60                                   # user typed to a session in the last 10 min
+SUPERVISOR = "supervisor"                            # compared case-insensitively
+WAIT_MIN = 15 * 60
+FINDING_HOLD = 0                                     # no delay: Supervisor checks `claude-watch human` instead
+PROMPT_WAIT = 60                                     # blocked on a permission prompt / question (status waiting)
+PENDING = os.path.join(STATE, "pending.json")       # Slack/Gmail items waiting on him (SUPERVISOR writes)
+NUDGE_SOUND = os.path.join(HOME, "Music", "system", "nudge.mp3")
+NUDGE_LOG = os.path.join(STATE, "nudge.log")
+NUDGE_QUIET = (19, 10)                               # no nudge sound 19:00-10:00
+MEMORY_IDX = os.path.join(HOME, ".claude", "projects", HOME.replace("/", "-"), "memory", "MEMORY.md")  # project slug of sessions started in ~
+MEMORY_WARN = 18 * 1024                              # chars; Claude Code stops loading MEMORY.md at ~24.4 KB
+CTX_HIGH, CTX_REARM = 70, 50
+USAGE_STEPS = (80, 95)
+
+
+class Lock:
+    """flock around events.jsonl: scan appends while wait rewrites."""
+    def __enter__(self):
+        os.makedirs(STATE, exist_ok=True)
+        self.fd = os.open(EVENTS + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+    def __exit__(self, *a):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+
+
+def now():
+    return time.time()
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts).strftime("%H:%M") if ts else "-"
+
+
+def parse_ts(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def agents():
+    """Live interactive sessions: documented `claude agents --json`, falling back to ~/.claude/sessions."""
+    try:
+        out = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True,
+                             timeout=30, cwd=HOME).stdout
+        data = json.loads(out)
+        items = data if isinstance(data, list) else data.get("agents", data.get("sessions", []))
+        if isinstance(items, list):
+            return [a for a in items if a.get("kind") == "interactive" and a.get("pid")]
+    except Exception:
+        pass
+    items = []
+    for fn in glob.glob(os.path.join(HOME, ".claude", "sessions", "*.json")):
+        d = load(fn, {})
+        if d.get("kind") == "interactive" and os.path.exists(f"/proc/{d.get('pid', 0)}"):
+            items.append(d)
+    return items
+
+
+def where(pid):
+    p, chain = pid, []
+    while p > 1:
+        try:
+            chain.append(open(f"/proc/{p}/comm").read().strip())
+            p = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    for i, c in enumerate(chain[1:], 1):
+        if c == "claude":
+            return "nested"  # spawned by another session (hook, classifier, subagent): not a real tab
+        if c == "ptyxis-agent":
+            return "ptyxis"
+        if c.startswith("tmux"):
+            return "tmux"
+    return "other"
+
+
+def transcript(sid):
+    hits = glob.glob(os.path.join(HOME, ".claude", "projects", "*", f"{sid}.jsonl"))
+    return max(hits, key=os.path.getmtime) if hits else None
+
+
+def tail_entries(path, nbytes=3_000_000):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - nbytes))
+            raw = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    out = []
+    for line in raw.splitlines()[1 if size > nbytes else 0:]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def last_turn(entries):
+    """(last human ts, last user-entry was human?, turn-end ts, final text) from transcript entries."""
+    human_ts, last_user_human, end_ts, text = 0.0, False, 0.0, ""
+    for d in entries:
+        t = d.get("type")
+        if t == "user":
+            msg = d.get("message") or {}
+            cont = msg.get("content")
+            is_tool = isinstance(cont, list) and cont and isinstance(cont[0], dict) and cont[0].get("type") == "tool_result"
+            if is_tool or d.get("isMeta"):
+                continue
+            origin = d.get("origin")
+            human = isinstance(origin, dict) and origin.get("kind") == "human"
+            last_user_human = human
+            if human:
+                human_ts = parse_ts(d.get("timestamp", "")) or human_ts
+        elif t == "assistant":
+            msg = d.get("message") or {}
+            if msg.get("stop_reason") == "end_turn":
+                parts = [c.get("text", "") for c in msg.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
+                end_ts, text = parse_ts(d.get("timestamp", "")), "\n".join(parts).strip()
+    return human_ts, last_user_human, end_ts, text
+
+
+_MASKS = [
+    (re.compile(r"(?i)\b(password|passwd|parola|token|secret|api[_-]?key|authorization)(\s*[=:]\s*)\S+"), r"\1\2•••"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "•••"),
+    (re.compile(r"\b[0-9a-fA-F]{24,}\b"), "•••"),
+    (re.compile(r"[A-Za-z0-9+/_\-]{32,}={0,2}"), "•••"),
+]
+
+
+def _clean(text, limit):
+    """one display line: drop system reminders and tags, markdown marks, collapse spaces, mask secrets, cut."""
+    text = re.sub(r"(?s)<system-reminder>.*?</system-reminder>", " ", text or "")
+    text = re.sub(r"<[^>\n]{1,300}>", " ", text)
+    for line in text.splitlines():
+        line = re.sub(r"[*`#>]+|^\s*[-•]\s+", "", line).strip()
+        if line:
+            break
+    else:
+        return ""
+    line = re.sub(r"\s+", " ", line)
+    urls = []  # keep link paths readable (Slack permalinks); query strings still go through the masks
+
+    def _keep(m):
+        urls.append(m.group(0))
+        return f"\x00{len(urls) - 1}\x00"
+    line = re.sub(r"https?://[^\s?#)]+", _keep, line)
+    for rx, rep in _MASKS:
+        line = rx.sub(rep, line)
+    line = re.sub(r"\x00(\d+)\x00", lambda m: urls[int(m.group(1))], line)
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def _user_text(d):
+    cont = (d.get("message") or {}).get("content")
+    if isinstance(cont, list):
+        cont = "\n".join(c.get("text", "") for c in cont if isinstance(c, dict) and c.get("type") == "text")
+    return cont or ""
+
+
+def _tool_label(c):
+    inp = c.get("input") or {}
+    what = (inp.get("description") or (os.path.basename(inp["file_path"]) if inp.get("file_path") else "")
+            or inp.get("command") or inp.get("query") or inp.get("pattern") or inp.get("prompt") or inp.get("to") or "")
+    name = c.get("name", "?")
+    name = name.split("__")[-1] if name.startswith("mcp__") else name
+    return f"{name}: {what}" if what else name
+
+
+def activity(entries, status, end_ts, final_text, asks):
+    """display fields for the Agent Office window: last ask, last reply, current tool, todo progress."""
+    out, ask, doing, todos = {}, None, None, None
+    for d in entries:
+        t = d.get("type")
+        if t == "user":
+            o = d.get("origin")
+            kind = o.get("kind") if isinstance(o, dict) else None
+            if kind == "human":
+                ask = _clean(_user_text(d), 100)
+            elif kind == "peer":
+                raw = _user_text(d)
+                m = re.search(r'from-name="([^"]+)"', raw)
+                body = re.search(r"(?s)<cross-session-message[^>]*>(.*?)</cross-session-message>", raw)
+                who = f"from {m.group(1) if m else 'peer'}: "
+                ask = who + _clean(body.group(1) if body else raw, 100 - len(who))
+        elif t == "assistant":
+            for c in (d.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    doing = (c, parse_ts(d.get("timestamp", "")))
+                    if c.get("name") == "TodoWrite":
+                        todos = (c.get("input") or {}).get("todos")
+    if ask:
+        out["last_ask"] = ask
+    if final_text:
+        if asks:
+            qs = [l for l in final_text.splitlines() if l.strip().endswith("?")]
+            out["last_reply"] = _clean(qs[-1] if qs else final_text, 160)
+        else:
+            out["last_reply"] = _clean(final_text, 160)
+    if status == "busy" and doing and doing[1] > end_ts:
+        out["doing"], out["doing_ts"] = _clean(_tool_label(doing[0]), 100), doing[1]
+    if isinstance(todos, list) and todos:
+        cur = next((x for x in todos if isinstance(x, dict) and x.get("status") == "in_progress"), None)
+        if cur:
+            out["todo"] = _clean(cur.get("activeForm") or cur.get("content") or "", 80)
+        out["todo_done"] = sum(1 for x in todos if isinstance(x, dict) and x.get("status") == "completed")
+        out["todo_total"] = len(todos)
+    return out
+
+
+def context_pct(tpath):
+    if not tpath:
+        return None, 0
+    h = hashlib.sha256(tpath.encode()).hexdigest()
+    d = load(os.path.join(HUD_CTX, f"{h}.json"), {})
+    return d.get("used_percentage"), (d.get("saved_at") or 0) / 1000
+
+
+def screen_locked():
+    try:
+        out = subprocess.run(["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver", "--object-path",
+                              "/org/gnome/ScreenSaver", "--method", "org.gnome.ScreenSaver.GetActive"],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "true" in out
+
+
+def nudge(keys):
+    """Play the nudge sound once (waits for it: the oneshot service's cgroup would kill a detached player)."""
+    h = time.localtime().tm_hour
+    why = "quiet hours" if (h >= NUDGE_QUIET[0] or h < NUDGE_QUIET[1]) else "locked" if screen_locked() else ""
+    with open(NUDGE_LOG, "a") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {f'skipped ({why})' if why else 'played'} {' '.join(keys)}\n")
+    if why or not os.path.exists(NUDGE_SOUND):
+        return
+    try:
+        subprocess.run(["paplay", "--property=media.role=event", NUDGE_SOUND],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def asks_user(text):
+    tail = text[-400:]
+    return "?" in tail
+
+
+def check_slot(c, lt):
+    """The slot key (YYYY-MM-DDTHH) of the check window we are in now, or None."""
+    hours = c.get("hours", [])
+    if isinstance(hours, str):
+        a, b = (int(x) for x in hours.split("-"))
+        hours = list(range(a, b + 1))
+    win = int(c.get("window_h", 1))
+    for h in hours:
+        if h <= lt.tm_hour < h + win:
+            return f"{time.strftime('%Y-%m-%d', lt)}T{h:02d}"
+    return None
+
+
+def scan():
+    os.makedirs(INBOX, exist_ok=True)
+    seen = load(SEEN, {})
+    first_wait = seen.setdefault("first_wait", {})
+    ctx_armed = seen.setdefault("ctx_fired", {})
+    fired = seen.setdefault("fired", {})
+    events, rows, t = [], [], now()
+    nudges = []
+
+    def emit(key, ev):
+        if key in fired:
+            return
+        fired[key] = t
+        ev.update(ts=t, time=iso(t), key=key)
+        events.append(ev)
+
+    live_names = set()
+    for a in agents():
+        pid, sid, name = a.get("pid"), a.get("sessionId", ""), a.get("name") or ""
+        loc = where(pid)
+        if loc in ("nested", "other"):
+            continue
+        live_names.add(name)
+        tpath = transcript(sid) if sid else None
+        ents = tail_entries(tpath) if tpath else []
+        human_ts, last_human, end_ts, text = last_turn(ents) if ents else (0, False, 0, "")
+        ctx, ctx_at = context_pct(tpath)
+        status = a.get("status") or "?"
+        waiting_for = a.get("waitingFor")
+        bell = os.path.exists(os.path.join(BELLS, f"{pid}.bell"))
+        if status == "waiting" or bell:
+            first_wait.setdefault(sid, t)
+        else:
+            first_wait.pop(sid, None)
+        row = {"name": name, "pid": pid, "sid": sid, "status": status, "waitingFor": waiting_for or ("prompt" if bell else None),
+               "where": loc, "context": ctx, "last_human": iso(human_ts), "last_turn_end": iso(end_ts),
+               "human_ts": human_ts, "end_ts": end_ts, "cwd": a.get("cwd"),
+               # turn ended with a question to him and he has not typed since (shown live; the event waits 15 min)
+               "asks_you": bool(status == "idle" and end_ts and last_human and human_ts < end_ts and asks_user(text))}
+        row.update(activity(ents, status, end_ts, text, row["asks_you"]))
+        rows.append(row)
+        # nudge sound: waited on him >= 15 min without a reply (SUPERVISOR's own questions count too)
+        ws = first_wait.get(sid)
+        if ws and t - ws >= WAIT_MIN and human_ts < ws:
+            nudges.append(f"nudge:wait:{sid}:{int(ws)}")
+        if row["asks_you"] and t - end_ts >= WAIT_MIN:
+            nudges.append(f"nudge:ask:{sid}:{int(end_ts)}")
+        if (name or "").lower() == SUPERVISOR:
+            continue
+        # waiting for the user (permission / question) for >= 15 min, user hasn't typed since it started
+        ws = first_wait.get(sid)
+        limit = PROMPT_WAIT if status == "waiting" else WAIT_MIN
+        if ws and t - ws >= limit and human_ts < ws:
+            emit(f"waiting:{sid}:{int(ws)}", {"type": "waiting", "session": name, "sid": sid,
+                                              "detail": row["waitingFor"], "since": iso(ws)})
+        # turn ended with a question to a human, 15 min without a reply
+        if (status == "idle" and end_ts and last_human and human_ts < end_ts
+                and t - end_ts >= WAIT_MIN and asks_user(text)):
+            emit(f"your_move:{sid}:{int(end_ts)}", {"type": "your_move", "session": name, "sid": sid,
+                                                    "since": iso(end_ts), "last_text": text[-500:]})
+        # context
+        if isinstance(ctx, (int, float)):
+            if ctx >= CTX_HIGH and sid not in ctx_armed:
+                ctx_armed[sid] = t
+                events.append({"type": "context", "session": name, "sid": sid, "pct": ctx, "ts": t, "time": iso(t),
+                               "key": f"context:{sid}:{int(t)}"})
+            elif ctx < CTX_REARM:
+                ctx_armed.pop(sid, None)
+
+    # usage
+    u = load(USAGE, {})
+    for win in ("five_hour", "seven_day"):
+        w = u.get(win) or {}
+        pct, resets = w.get("used_percentage"), w.get("resets_at", "")
+        if isinstance(pct, (int, float)):
+            for step in USAGE_STEPS:
+                if pct >= step:
+                    emit(f"usage:{win}:{resets}:{step}", {"type": "usage", "window": win, "pct": pct,
+                                                          "resets_at": resets, "step": step})
+
+    # checker findings: urgent ones at once; the rest are held FINDING_HOLD so he can answer them himself first
+    # (Slack/Gmail already notify him) — the Supervisor re-checks each held item before reminding
+    held = seen.setdefault("held", [])
+    for fn in sorted(glob.glob(os.path.join(INBOX, "*.json"))):
+        data = load(fn, {})
+        now_items = [f for f in data.get("findings", []) if f.get("urgency") == "urgent"]
+        later = [f for f in data.get("findings", []) if f.get("urgency") != "urgent"]
+        if now_items:
+            emit(f"finding:{os.path.basename(fn)}", {"type": "finding", "file": fn, "findings": now_items})
+        if later:
+            held.append({"due": t + FINDING_HOLD, "file": fn, "findings": later})
+        os.replace(fn, fn + ".done")
+    for h in [h for h in held if h["due"] <= t]:
+        emit(f"finding:{os.path.basename(h['file'])}:held", {"type": "finding", "held_min": FINDING_HOLD // 60,
+                                                             "file": h["file"], "findings": h["findings"]})
+        held.remove(h)
+    for fn in glob.glob(os.path.join(INBOX, "*.done")):
+        if t - os.path.getmtime(fn) > 7 * 86400:
+            os.remove(fn)
+
+    # pinned sessions
+    for p in load(PINNED, []):
+        if p.get("name") and p["name"].lower() not in {(n or "").lower() for n in live_names}:
+            emit(f"pinned:{p['name']}:{int(t // 3600)}", {"type": "pinned", "session": p["name"]})
+
+    # Agent Office compact button: <ts>.json until SUPERVISOR writes <ts>.saved (window writes .done/.expired)
+    for fn in glob.glob(os.path.join(REQS, "*.json")):
+        base = fn[:-5]
+        if any(os.path.exists(base + ext) for ext in (".saved", ".done", ".expired")):
+            continue
+        r = load(fn, {})
+        if r.get("action") == "compact":
+            emit(f"req:{os.path.basename(base)}", {"type": "compact_request", "session": r.get("session"),
+                                                    "sid": r.get("sid"), "pid": r.get("pid"), "req": base})
+    for fn in glob.glob(os.path.join(REQS, "*")):
+        if t - os.path.getmtime(fn) > 2 * 86400:
+            os.remove(fn)
+
+    # morning brief (quiet hours end at 08:00; brief at 08:50) + 3-hourly check-ins
+    lt = time.localtime(t)
+    day = time.strftime('%Y-%m-%d', lt)
+    if (lt.tm_hour, lt.tm_min) >= (8, 50):
+        emit(f"morning:{day}", {"type": "morning"})
+    if lt.tm_hour in (12, 15, 18, 21):
+        emit(f"checkin:{day}:{lt.tm_hour}", {"type": "checkin", "slot": f"{lt.tm_hour:02d}:00"})
+
+    # scheduled topic checks: only to a running, idle session the user has not typed to for 10 min
+    by_name = {(r["name"] or "").lower(): r for r in rows}
+    for c in load(CHECKS, []):
+        r, slot = by_name.get((c.get("session") or "").lower()), check_slot(c, lt)
+        if not r or not slot or r["status"] != "idle" or t - (r["human_ts"] or 0) < ENGAGED:
+            continue
+        emit(f"check:{c['session']}:{slot}", {"type": "check", "session": r["name"], "slot": slot,
+                                                "task": c.get("task", "")})
+
+    # memory index guard: sessions keep adding lines to MEMORY.md; fold them into hubs before the load limit
+    try:
+        n = len(open(MEMORY_IDX, encoding="utf-8").read())
+    except OSError:
+        n = 0
+    if n > MEMORY_WARN:
+        emit(f"memory:{day}:{lt.tm_hour // 6}", {"type": "memory", "kb": round(n / 1024, 1),
+                                                 "limit_kb": round(MEMORY_WARN / 1024, 1)})
+
+    # nudge sound: pending Slack/Gmail items 15 min after the message, same once-per-item rule
+    for it in load(PENDING, {}).get("items", []):
+        since = parse_ts(str(it.get("since") or ""))
+        if it.get("id") and since and t - since >= WAIT_MIN:
+            nudges.append(f"nudge:pending:{it['id']}")
+    new_nudges = [k for k in dict.fromkeys(nudges) if k not in fired]
+    for k in new_nudges:
+        fired[k] = t
+    play = bool(new_nudges) and seen.get("nudge_armed")     # first run only marks what already waits
+    seen["nudge_armed"] = True
+
+    # prune fired keys older than 14 days
+    seen["fired"] = {k: v for k, v in fired.items() if t - v < 14 * 86400}
+    save(SEEN, seen)
+    save(STATUS, {"updated": t, "sessions": rows, "usage": u})
+    with Lock():
+        _append_and_trim(events)
+    if play:
+        nudge(new_nudges)
+
+
+def _append_and_trim(events):
+    if events:
+        with open(EVENTS, "a") as f:
+            for e in events:
+                e["delivered"] = False
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    # keep the event log small: last 500 lines
+    try:
+        lines = open(EVENTS).read().splitlines()
+        if len(lines) > 500:
+            with open(EVENTS + ".tmp", "w") as f:
+                f.write("\n".join(lines[-500:]) + "\n")
+            os.replace(EVENTS + ".tmp", EVENTS)
+    except OSError:
+        pass
+
+
+def read_events():
+    out = []
+    try:
+        for line in open(EVENTS):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    return out
+
+
+def wait(timeout=0):
+    start = now()
+    while True:
+        with Lock():
+            evs = read_events()
+            pending = [e for e in evs if not e.get("delivered")]
+            if pending:
+                _deliver(evs, pending)
+                return
+        if timeout and now() - start >= timeout:
+            print(json.dumps({"type": "timeout"}))
+            return
+        time.sleep(5)
+
+
+def _deliver(evs, pending):
+    for e in pending:
+        print(json.dumps({k: v for k, v in e.items() if k != "delivered"}, ensure_ascii=False))
+    for e in evs:
+        e["delivered"] = True
+    tmp = EVENTS + ".tmp"
+    with open(tmp, "w") as f:
+        for e in evs:
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    os.replace(tmp, EVENTS)
+
+
+def status():
+    s = load(STATUS, {})
+    print(f"updated {iso(s.get('updated', 0))}")
+    for r in s.get("sessions", []):
+        wf = f" ({r['waitingFor']})" if r.get("waitingFor") else ""
+        ctx = f"{r['context']}%" if r.get("context") is not None else "?"
+        print(f"{r['name'][:40]:<40} {r['status']}{wf:<20} ctx {ctx:>4}  human {r['last_human']}  turn-end {r['last_turn_end']}  [{r['where']}]")
+    u = s.get("usage") or {}
+    for win in ("five_hour", "seven_day"):
+        w = u.get(win) or {}
+        if w:
+            print(f"usage {win}: {w.get('used_percentage')}% (resets {w.get('resets_at')})")
+
+
+def human(since="60", grep=""):
+    """His own (human-typed) messages to every running session since SINCE, oldest first.
+    SINCE: HH:MM today (local), a unix timestamp, or N minutes ago."""
+    if ":" in since:
+        h, m = (int(x) for x in since.split(":")[:2])
+        lt = time.localtime()
+        cutoff = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, h, m, 0, 0, 0, -1))
+    elif float(since) > 1e9:
+        cutoff = float(since)
+    else:
+        cutoff = now() - float(since) * 60
+    rows = []
+    for a in agents():
+        sid, name = a.get("sessionId", ""), a.get("name") or "?"
+        tpath = transcript(sid) if sid else None
+        if not tpath or where(a.get("pid")) in ("nested", "other"):
+            continue
+        for d in tail_entries(tpath, 1_500_000):
+            origin = d.get("origin")
+            if d.get("type") != "user" or not (isinstance(origin, dict) and origin.get("kind") == "human"):
+                continue
+            ts = parse_ts(d.get("timestamp", ""))
+            if not ts or ts < cutoff:
+                continue
+            c = (d.get("message") or {}).get("content")
+            text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+            text = " ".join(text.split())
+            if grep and grep.lower() not in text.lower():
+                continue
+            rows.append((ts, name, text[:300]))
+    for ts, name, text in sorted(rows):
+        print(f"{iso(ts)}  {name}: {text}")
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "scan":
+        scan()
+    elif cmd == "wait":
+        wait(int(sys.argv[2]) if len(sys.argv) > 2 else 0)
+    elif cmd == "status":
+        status()
+    elif cmd == "human":
+        human(sys.argv[2] if len(sys.argv) > 2 else "60", sys.argv[3] if len(sys.argv) > 3 else "")
+    elif cmd == "events":
+        n = int(sys.argv[2]) if len(sys.argv) > 2 else 20
+        for e in read_events()[-n:]:
+            print(json.dumps(e, ensure_ascii=False))
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

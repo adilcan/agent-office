@@ -1,0 +1,17 @@
+{
+  "autoMemoryDirectory": "__HOME__/.claude/projects/__PROJECT_SLUG__/memory",
+  "agentPushNotifEnabled": true,
+  "inputNeededNotifEnabled": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Supervisor startup: if no claude-watch waiter is running in this session, start `claude-watch wait` now with run_in_background (see CLAUDE.md).'"
+          }
+        ]
+      }
+    ]
+  }
+}

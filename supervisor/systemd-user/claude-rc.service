@@ -1,0 +1,17 @@
+[Unit]
+Description=Claude Code Remote Control server (tmux -L rc; attach: tmux -L rc attach -t rc)
+After=graphical-session.target network-online.target
+
+[Service]
+Type=forking
+WorkingDirectory=%h
+Environment=SSH_AUTH_SOCK=%t/keyring/ssh
+# Dedicated tmux socket so it never mixes with interactive tmux sessions.
+# Server mode exits after ~10 min without network; Restart brings it back.
+ExecStart=/usr/bin/tmux -L rc new-session -d -s rc -c %h 'bash -lc "exec claude remote-control --capacity 10 --no-create-session-in-dir"'
+ExecStop=/usr/bin/tmux -L rc kill-server
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

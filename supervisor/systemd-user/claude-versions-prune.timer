@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily prune of old Claude Code binaries
+
+[Timer]
+OnBootSec=15min
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

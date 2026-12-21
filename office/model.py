@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-STATE = os.environ.get("AGENT_OFFICE_STATE") or os.path.expanduser("~/.local/state/agent-office")
+STATE = os.environ.get("AGENT_OFFICE_STATE") or os.path.expanduser("~/.local/state/claude-supervisor")
 COORDINATOR = os.environ.get("AGENT_OFFICE_COORDINATOR", "SUPERVISOR").upper()   # this session sits first, in orange
 STATUS = os.path.join(STATE, "status.json")
 PENDING = os.path.join(STATE, "pending.json")

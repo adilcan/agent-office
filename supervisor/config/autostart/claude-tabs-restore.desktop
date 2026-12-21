@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Claude tabs restore
+Comment=Reopen the Claude Code sessions that were open in Ptyxis tabs (~/bin/claude-tabs)
+Exec=__HOME__/bin/claude-tabs restore
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5
+NoDisplay=true

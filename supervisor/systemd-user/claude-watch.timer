@@ -1,0 +1,10 @@
+[Unit]
+Description=Claude session watcher every minute
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=20s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

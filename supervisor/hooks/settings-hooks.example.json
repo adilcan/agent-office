@@ -1,0 +1,13 @@
+{
+  "_comment": "Merge into ~/.claude/settings.json. tab-notify.py writes $XDG_RUNTIME_DIR/claude-tabs/<claude pid>.bell, which claude-watch reads as 'waiting'.",
+  "remoteControlAtStartup": true,
+  "hooks": {
+    "Notification": [{"matcher": "", "hooks": [{"type": "command", "command": "__HOME__/.claude/hooks/tab-notify.py"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "__HOME__/.claude/hooks/tab-notify.py"}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "__HOME__/.claude/hooks/tab-notify.py"}]}],
+    "PreToolUse": [{"matcher": "AskUserQuestion|ExitPlanMode", "hooks": [{"type": "command", "command": "__HOME__/.claude/hooks/tab-notify.py"}]}],
+    "PostToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "set -- \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"/claude-tabs/*.bell; [ -e \"$1\" ] && exec __HOME__/.claude/hooks/tab-notify.py || true"}]}],
+    "PostToolUseFailure": [{"matcher": "", "hooks": [{"type": "command", "command": "set -- \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"/claude-tabs/*.bell; [ -e \"$1\" ] && exec __HOME__/.claude/hooks/tab-notify.py || true"}]}],
+    "PermissionDenied": [{"matcher": "", "hooks": [{"type": "command", "command": "set -- \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"/claude-tabs/*.bell; [ -e \"$1\" ] && exec __HOME__/.claude/hooks/tab-notify.py || true"}]}]
+  }
+}

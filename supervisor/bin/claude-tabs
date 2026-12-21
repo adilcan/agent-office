@@ -1,0 +1,387 @@
+#!/usr/bin/python3 -I
+"""Bring back the Claude Code tabs of Ptyxis after a reboot/logout.
+
+  claude-tabs snapshot   record the Claude sessions running in Ptyxis tabs
+                         (claude-tabs-snapshot.timer, every minute)
+  claude-tabs restore    open one Ptyxis window with a tab per recorded session that
+                         is not already running: `claude --resume <id>` in its cwd
+                         (~/.config/autostart/claude-tabs-restore.desktop, at login)
+  claude-tabs list       show the recorded sessions
+  claude-tabs restart    after a Claude Code update ("Restart to update"): restart every Claude tab still
+                         on an older version, in place, each one as soon as it is idle
+                         (kill it, then type `claude --resume <id>` into the same tab's shell)
+                         --dry-run: show the plan; --max-wait SEC (default 10800) for busy sessions;
+                         --only NAME: just that session
+                         --auto: one quiet pass for claude-tabs-autorestart.timer (every 5 min): only
+                         sessions idle >= 10 min, and only while you are away (no keyboard/mouse input
+                         for 10 min, or the screen is locked), so a half-typed prompt is never cut off
+
+Pinned sessions (~/.config/claude-tabs/pinned.json: Supervisor, General problems) come first in every restore:
+resumed by their last recorded session id, or started fresh with their name and first prompt.
+
+State: ~/.local/state/claude-tabs/sessions.json (ordered list, new sessions appended).
+A session is dropped only after it has been missing from 3 snapshots in a row (~3 min),
+so the one snapshot that may run while the desktop is shutting down can't lose tabs,
+while a tab you closed is forgotten a few minutes later. When no Claude tab is open at all
+(Ptyxis closed before a reboot), the list is left untouched however long that lasts.
+Snapshots are skipped until `restore` has run in this login (marker in
+$XDG_RUNTIME_DIR), so the empty desktop right after login never prunes the list.
+Sessions in tmux (claude-rc) are not touched: only Claude processes under ptyxis-agent.
+Restart types the resume command into the tab with TIOCSTI through sudo (the kernel allows that
+ioctl only with CAP_SYS_ADMIN, dev.tty.legacy_tiocsti=0); run it detached
+(systemd-run --user), since it also restarts the session that started it.
+Pinned sessions with "resume_prompt" get that prompt on every resume (restore and restart),
+so the Supervisor starts its claude-watch waiter again.
+Written 2026-12-17 for Ubuntu 26.04, Ptyxis, Wayland; restart added 2026-12-21.
+"""
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(HOME, ".local", "state")), "claude-tabs")
+STATE = os.path.join(STATE_DIR, "sessions.json")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+RESTORED = os.path.join(RUNTIME, "claude-tabs.restored")
+PINNED = os.path.join(HOME, ".config", "claude-tabs", "pinned.json")
+DROP_AFTER = 3  # consecutive snapshots a session may be missing before it is forgotten
+CLAUDE_LINK = os.path.join(HOME, ".local", "bin", "claude")  # -> versions/<latest>
+
+
+def ancestors(pid):
+    out = []
+    while pid > 1:
+        try:
+            out.append(open(f"/proc/{pid}/comm").read().strip())
+            pid = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return out
+
+
+def live_sessions():
+    """{sessionId: {cwd, name}} of interactive Claude sessions running in Ptyxis tabs."""
+    return {t["sid"]: {"cwd": t["cwd"], "name": t["name"]} for t in tab_sessions()}
+
+
+def tab_sessions():
+    """[{sid, cwd, name, pid, shell, status, version}] of interactive Claude sessions in Ptyxis tabs."""
+    live = []
+    try:
+        names = os.listdir(SESSIONS_DIR)
+    except OSError:
+        return live
+    for fn in sorted(names):
+        if not fn.endswith(".json"):
+            continue
+        try:
+            d = json.load(open(os.path.join(SESSIONS_DIR, fn)))
+            pid, sid = int(d["pid"]), d["sessionId"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if d.get("kind") != "interactive" or not os.path.exists(f"/proc/{pid}"):
+            continue
+        chain = ancestors(pid)
+        if "ptyxis-agent" not in chain or "claude" in chain[1:chain.index("ptyxis-agent")]:
+            continue  # not a tab, or a nested claude spawned by a session (hooks/classifiers/subagents)
+        try:
+            shell = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        live.append({"sid": sid, "cwd": d.get("cwd") or HOME, "name": d.get("name") or "", "pid": pid,
+                     "shell": shell, "status": d.get("status") or "", "version": d.get("version") or ""})
+    return live
+
+
+def load():
+    try:
+        data = json.load(open(STATE))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save(entries):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(entries, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, STATE)
+
+
+def snapshot(force=False):
+    if not force and not os.path.exists(RESTORED):
+        return  # login not restored yet: the empty desktop must not prune the list
+    live = live_sessions()
+    if not live:
+        return  # Ptyxis closed / no Claude tab at all: keep the list for the next restore
+    entries, seen = [], set()
+    for e in load():
+        sid = e.get("sid")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        if sid in live:
+            e.update(live[sid], missing=0)
+        else:
+            e["missing"] = e.get("missing", 0) + 1
+            if e["missing"] >= DROP_AFTER:
+                continue
+        entries.append(e)
+    for sid, info in live.items():
+        if sid not in seen:
+            entries.append({"sid": sid, **info, "missing": 0})
+    if entries != load():
+        save(entries)
+
+
+def pinned():
+    """[{name, cwd, prompt}] from ~/.config/claude-tabs/pinned.json: always restored first, started fresh
+    (claude -n <name> "<prompt>") when no earlier session of that name is known."""
+    try:
+        data = json.load(open(PINNED))
+        return [p for p in data if isinstance(p, dict) and p.get("name")]
+    except (OSError, ValueError):
+        return []
+
+
+def restore(dry_run=False):
+    live = live_sessions()
+    live_names = {(i.get("name") or "").lower() for i in live.values()}
+    entries = load()
+    pins = pinned()
+    pin_names = {p["name"].lower() for p in pins}
+    jobs = []  # (name, cwd, inner command)
+    for p in pins:
+        if p["name"].lower() in live_names:
+            continue
+        known = [e for e in entries if (e.get("name") or "").lower() == p["name"].lower() and e.get("sid")]
+        cwd = p.get("cwd") or HOME
+        if known:
+            rp = f" {shlex.quote(p['resume_prompt'])}" if p.get("resume_prompt") else ""
+            inner = f"claude --resume {shlex.quote(known[-1]['sid'])}{rp}; exec bash -i"
+        else:
+            inner = f"claude -n {shlex.quote(p['name'])} {shlex.quote(p.get('prompt') or '')}; exec bash -i"
+        jobs.append((p["name"], cwd, inner))
+    for e in entries:
+        if not e.get("sid") or e["sid"] in live or (e.get("name") or "").lower() in pin_names:
+            continue
+        # interactive bash: .bashrc env (PATH, EDITOR, ...); a shell stays in the tab after claude exits
+        jobs.append((e.get("name", ""), e.get("cwd"), f"claude --resume {shlex.quote(e['sid'])}; exec bash -i"))
+    first = subprocess.run(["pgrep", "-x", "ptyxis"], capture_output=True).returncode != 0
+    for name, cwd, inner in jobs:
+        cwd = cwd if os.path.isdir(cwd or "") else HOME
+        cmd = ["ptyxis", "--new-window" if first else "--tab", "-d", cwd, "--", "bash", "-ic", inner]
+        if dry_run:
+            print(shlex.join(cmd), f"  # {name}")
+        else:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            time.sleep(1.5 if first else 0.4)  # let the window exist so --tab lands in it, keep order
+        first = False
+    if not dry_run:
+        open(RESTORED, "w").close()
+    return len(jobs)
+
+
+INJECT = """import fcntl, os, sys, termios
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+for b in sys.argv[2].encode():
+    fcntl.ioctl(fd, termios.TIOCSTI, bytes([b]))
+"""
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def stat(pid):
+    """(pgrp, tpgid) of a process."""
+    f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+    return int(f[2]), int(f[5])
+
+
+def shell_survives(shell):
+    """True if the tab's shell is still there for us after claude exits: a plain interactive bash,
+    or the `bash -ic 'claude ...; exec bash -i'` that restore opens."""
+    try:
+        args = [a for a in open(f"/proc/{shell}/cmdline").read().split("\0") if a]
+        comm = open(f"/proc/{shell}/comm").read().strip()
+    except OSError:
+        return False
+    return comm == "bash" and (len(args) == 1 or args[-1].rstrip().endswith("exec bash -i"))
+
+
+def wait_for(cond, timeout, step=0.3):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(step)
+    return cond()
+
+
+def restart_one(t, target, resume_prompt):
+    """Kill one tab's claude and type `claude --resume <sid>` into the same tab. True when the session
+    is back on the target version."""
+    pid, shell, sid = t["pid"], t["shell"], t["sid"]
+    try:
+        tty = os.readlink(f"/proc/{pid}/fd/0")
+    except OSError:
+        return False
+    if not tty.startswith("/dev/pts/") or not shell_survives(shell):
+        log(f"  skip {t['name']!r}: the tab's shell would not survive (tty {tty})")
+        return False
+    os.kill(pid, signal.SIGTERM)
+    if not wait_for(lambda: not os.path.exists(f"/proc/{pid}"), 20):
+        os.kill(pid, signal.SIGKILL)
+        wait_for(lambda: not os.path.exists(f"/proc/{pid}"), 5)
+    # the shell (same pid after `exec bash -i`) owns the terminal again
+    if not wait_for(lambda: os.path.exists(f"/proc/{shell}") and stat(shell)[0] == stat(shell)[1], 15):
+        log(f"  {t['name']!r}: shell {shell} did not take the terminal back")
+        return False
+    time.sleep(1.0)  # let readline set the terminal up
+    cmd = f"claude --resume {shlex.quote(sid)}"
+    if resume_prompt:
+        cmd += f" {shlex.quote(resume_prompt)}"
+    try:
+        if os.path.realpath(os.readlink(f"/proc/{shell}/cwd")) != os.path.realpath(t["cwd"]):
+            cmd = f"cd {shlex.quote(t['cwd'])} && {cmd}"
+    except OSError:
+        pass
+    r = subprocess.run(["sudo", "-n", "/usr/bin/python3", "-I", "-c", INJECT, tty, " " + cmd + "\r"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        log(f"  {t['name']!r}: typing the resume command failed: {r.stderr.strip()[-200:]}")
+        return False
+    return wait_for(lambda: any(x["sid"] == sid and x["pid"] != pid and x["version"] == target
+                                for x in tab_sessions()), 90, step=1)
+
+
+def away_secs():
+    """Seconds since the last keyboard/mouse input (large when the screen is locked)."""
+    def call(dest, path, method):
+        r = subprocess.run(["gdbus", "call", "--session", "--dest", dest, "--object-path", path,
+                            "--method", method], capture_output=True, text=True, timeout=10)
+        return r.stdout if r.returncode == 0 else ""
+    if "true" in call("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver.GetActive"):
+        return 10 ** 9
+    out = call("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
+               "org.gnome.Mutter.IdleMonitor.GetIdletime")
+    try:
+        return int(out.split()[1].rstrip(",)")) / 1000
+    except (IndexError, ValueError):
+        return 0
+
+
+def auto(min_idle=600):
+    """One quiet pass: restart old-version tabs idle >= min_idle s, only while the user is away."""
+    try:
+        target = os.path.basename(os.readlink(CLAUDE_LINK))
+    except OSError:
+        return
+    pins = {p["name"].lower(): p for p in pinned()}
+    now = time.time()
+    def ready(t):
+        pin = pins.get(t["name"].lower(), {})
+        if t["status"] != "idle" and not (t["status"] == "shell" and pin.get("resume_prompt")):
+            return False
+        try:
+            since = json.load(open(os.path.join(SESSIONS_DIR, f"{t['pid']}.json"))).get("statusUpdatedAt") or 0
+        except (OSError, ValueError):
+            return False
+        return now - since / 1000 >= min_idle
+    todo = [t for t in tab_sessions() if t["version"] != target and ready(t)]
+    if not todo or away_secs() < min_idle:
+        return
+    done = []
+    for t in todo:
+        if away_secs() < min_idle:  # he came back in the middle: stop here
+            break
+        log(f"auto: restart {t['name']!r} ({t['version']} -> {target})")
+        if restart_one(t, target, pins.get(t["name"].lower(), {}).get("resume_prompt")):
+            done.append(t["name"])
+        time.sleep(2)
+    if done:
+        log(f"auto: {len(done)} restarted")
+        subprocess.run(["notify-send", "-a", "Claude Code", "-i", "utilities-terminal", "Claude update",
+                        f"While you were away, {len(done)} session(s) were reopened on version {target}."], timeout=10)
+
+
+def restart(dry_run=False, max_wait=10800, only=None):
+    try:
+        target = os.path.basename(os.readlink(CLAUDE_LINK))
+    except OSError:
+        sys.exit(f"cannot read {CLAUDE_LINK}")
+    pins = {p["name"].lower(): p for p in pinned()}
+    mine = lambda t: t["version"] != target and (only is None or t["name"].lower() == only.lower())
+    tabs = [t for t in tab_sessions() if mine(t)]
+    log(f"target {target}: {len(tabs)} tab(s) on an older version")
+    if dry_run:
+        for t in tabs:
+            pin = pins.get(t["name"].lower(), {})
+            ok = "ok" if shell_survives(t["shell"]) else "SHELL WOULD CLOSE"
+            print(f"  {t['version']:<10} {t['status']:<8} {ok:<17} {t['name']}"
+                  + ("  (+resume_prompt)" if pin.get("resume_prompt") else ""))
+        return 0, len(tabs)
+    done, given_up = [], set()
+    deadline = time.time() + max_wait
+    while True:
+        todo = [t for t in tab_sessions() if mine(t) and t["sid"] not in given_up]
+        if not todo or time.time() > deadline:
+            break
+        for t in todo:
+            pin = pins.get(t["name"].lower(), {})
+            # "shell" = a background shell runs; only a pinned session with a resume_prompt restarts it
+            if t["status"] != "idle" and not (t["status"] == "shell" and pin.get("resume_prompt")):
+                continue
+            log(f"restart {t['name']!r} ({t['version']}, pid {t['pid']})")
+            if restart_one(t, target, pin.get("resume_prompt")):
+                done.append(t["name"])
+                log(f"  ok {t['name']!r}")
+            else:
+                given_up.add(t["sid"])
+            time.sleep(2)
+        time.sleep(5)
+    left = [t["name"] for t in tab_sessions() if mine(t)]
+    log(f"done: {len(done)} restarted, {len(left)} left {left}")
+    msg = f"{len(done)} session(s) reopened on version {target}."
+    if left:
+        msg += f" Left {len(left)}: " + ", ".join(left)
+    subprocess.run(["notify-send", "-a", "Claude Code", "-i", "utilities-terminal",
+                    "Claude update", msg], timeout=10)
+    return len(done), len(left)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
+    if cmd == "snapshot":
+        snapshot(force="--force" in sys.argv)
+    elif cmd == "restore":
+        n = restore(dry_run="--dry-run" in sys.argv)
+        print(f"{n} session(s) {'would be ' if '--dry-run' in sys.argv else ''}restored")
+    elif cmd == "restart" and "--auto" in sys.argv:
+        auto()
+    elif cmd == "restart":
+        mw = 10800
+        if "--max-wait" in sys.argv:
+            mw = int(sys.argv[sys.argv.index("--max-wait") + 1])
+        only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
+        restart(dry_run="--dry-run" in sys.argv, max_wait=mw, only=only)
+    elif cmd == "list":
+        live = live_sessions()
+        for e in load():
+            state = "running" if e.get("sid") in live else f"missing x{e.get('missing', 0)}"
+            print(f"{e.get('sid', '')[:8]}  {state:<11} {e.get('cwd', '')}  {e.get('name', '')}")
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

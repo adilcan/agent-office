@@ -1,0 +1,11 @@
+[Unit]
+Description=Headless Slack/Gmail check for the Supervisor (claude -p, Sonnet, read-only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/claude-checker
+TimeoutStartSec=12min
+Nice=10
+LogLevelMax=notice

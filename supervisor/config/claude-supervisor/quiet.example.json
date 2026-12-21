@@ -1,0 +1,7 @@
+{
+ "from": "2026-01-01T21:00",
+ "until": "2026-01-05T08:00",
+ "reason": "<USER> on leave",
+ "push_only": "outage that did not recover, security incident, critical request from a person, usage >=95%",
+ "queue_for": "first morning brief after until"
+}

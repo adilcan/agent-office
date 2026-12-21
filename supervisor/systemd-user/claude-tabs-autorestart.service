@@ -1,0 +1,10 @@
+[Unit]
+Description=Restart idle Claude Code tabs onto the updated version while the user is away
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/claude-tabs restart --auto
+# quiet when nothing to do: no Starting/Finished pair every 5 min; our own lines still logged
+SyslogLevel=notice
+LogLevelMax=notice
+TimeoutStartSec=15min

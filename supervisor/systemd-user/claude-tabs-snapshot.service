@@ -1,0 +1,8 @@
+[Unit]
+Description=Record Claude Code sessions open in Ptyxis tabs (for claude-tabs restore)
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/claude-tabs snapshot
+# no "Starting/Finished" pair in the journal every minute (~2.9k lines/day)
+LogLevelMax=notice

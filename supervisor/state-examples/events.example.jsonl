@@ -1,0 +1,11 @@
+{"type": "waiting", "session": "Example topic", "sid": "<session-uuid>", "detail": "permission", "since": "10:01", "ts": 1700000000.0, "time": "10:02", "key": "waiting:<sid>:1699999940", "delivered": false}
+{"type": "your_move", "session": "Example topic", "sid": "<session-uuid>", "since": "10:12", "last_text": "…Should I also restart the workers?", "ts": 1700000900.0, "time": "10:27", "key": "your_move:<sid>:1699999920", "delivered": false}
+{"type": "context", "session": "Example topic", "sid": "<session-uuid>", "pct": 71, "ts": 1700000000.0, "time": "10:02", "key": "context:<sid>:1700000000", "delivered": true}
+{"type": "usage", "window": "five_hour", "pct": 81, "resets_at": "2026-01-01T13:00:00Z", "step": 80, "ts": 1700000000.0, "time": "10:02", "key": "usage:five_hour:2026-01-01T13:00:00Z:80", "delivered": true}
+{"type": "finding", "file": "~/.local/state/claude-supervisor/inbox/1700000000.json", "findings": [{"source": "slack", "id": "<SLACK_CHANNEL_ID>:1700000000.000100", "from": "<COLLEAGUE>", "where": "DM", "when": "10:02", "summary": "…", "why": "…", "session": null, "urgency": "normal"}], "held_min": 0, "ts": 1700000000.0, "time": "10:05", "key": "finding:1700000000.json:held", "delivered": true}
+{"type": "pinned", "session": "General problems", "ts": 1700000000.0, "time": "10:02", "key": "pinned:General problems:472222", "delivered": true}
+{"type": "morning", "ts": 1700000000.0, "time": "08:50", "key": "morning:2026-01-01", "delivered": true}
+{"type": "checkin", "slot": "12:00", "ts": 1700000000.0, "time": "12:00", "key": "checkin:2026-01-01:12", "delivered": true}
+{"type": "check", "session": "Example topic", "slot": "2026-01-01T12", "task": "<task from checks.json>", "ts": 1700000000.0, "time": "12:00", "key": "check:Example topic:2026-01-01T12", "delivered": true}
+{"type": "memory", "kb": 18.4, "limit_kb": 18.0, "ts": 1700000000.0, "time": "12:00", "key": "memory:2026-01-01:2", "delivered": true}
+{"type": "compact_request", "session": "Example topic", "sid": "<session-uuid>", "pid": 12345, "req": "~/.local/state/claude-supervisor/requests/1700000000", "ts": 1700000000.0, "time": "12:00", "key": "req:1700000000", "delivered": true}

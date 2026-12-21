@@ -1,0 +1,4 @@
+{"ts": 1700000000.0,
+ "findings": [{"source": "slack", "id": "<SLACK_CHANNEL_ID>:1700000000.000100", "from": "<COLLEAGUE>", "where": "DM",
+               "when": "2026-01-01 10:02", "summary": "<who wants what, one sentence>", "why": "<why it matters>",
+               "session": null, "urgency": "normal"}]}

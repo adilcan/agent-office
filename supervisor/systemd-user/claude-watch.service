@@ -1,0 +1,7 @@
+[Unit]
+Description=Claude session watcher (status, waits, context, usage → events for the Supervisor)
+
+[Service]
+Type=oneshot
+ExecStart=%h/bin/claude-watch scan
+LogLevelMax=notice

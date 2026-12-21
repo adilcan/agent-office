@@ -1,0 +1,7 @@
+[
+  {"name": "SUPERVISOR", "cwd": "__HOME__/supervisor",
+   "prompt": "Start as the Supervisor: follow the startup steps in CLAUDE.md (start claude-watch wait in the background), then give a short status from claude-watch status.",
+   "resume_prompt": "You were restarted (Claude Code update / login): follow the CLAUDE.md startup step, start claude-watch wait again with run_in_background. No greeting; one line is enough if there are no events."},
+  {"name": "General problems", "cwd": "__HOME__",
+   "prompt": "You are the 'General problems' session: small tasks that fit no other session come here. Wait for now."}
+]

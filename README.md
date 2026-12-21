@@ -29,8 +29,9 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Your personal bot, a cloud on a throne, opens the ChatGPT desktop app when clicked and says "WE MAJOR"
   every five minutes. It is a mascot; it has no other job.
 
-It is read-only: it polls local files every 2 s, makes no network calls, calls no LLM, and
-never opens session transcripts.
+The window is read-only: it polls local files every 2 s, makes no network calls, calls no LLM, and
+never opens session transcripts. (The optional tooling in `supervisor/` is a different matter: it
+reads transcripts and runs a headless Claude; see its README.)
 
 ## Try it
 
@@ -47,9 +48,10 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
 drawing, `office/themes/` the looks, `focus.py` the tab switcher.
 
-The window does not find the sessions by itself. A small status writer of your own (a cron
-job, a hook, a script — not part of this repository) writes two JSON files into
-`~/.local/state/agent-office/` (override with `AGENT_OFFICE_STATE`):
+The window does not find the sessions by itself. A status writer puts two JSON files into
+`~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was
+built for is in [`supervisor/`](supervisor/README.md): a no-LLM watcher on a timer, an inbox checker
+and a coordinating "Supervisor" session. Any script of your own that writes the same files works too:
 
 `status.json`
 

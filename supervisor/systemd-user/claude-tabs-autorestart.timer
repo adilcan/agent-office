@@ -1,0 +1,10 @@
+[Unit]
+Description=Every 5 min: restart idle Claude tabs after a Claude Code update (claude-tabs restart --auto)
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

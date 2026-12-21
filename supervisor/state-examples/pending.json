@@ -1,0 +1,5 @@
+{"updated": "2026-01-01T10:20:00",
+ "items": [
+  {"id": "p1", "kind": "slack", "ref": "<SLACK_CHANNEL_ID>:1700000000.000100", "who": "<COLLEAGUE>", "what": "asks for the Q1 report link", "since": "2026-01-01T10:02:00"},
+  {"id": "p2", "kind": "gmail", "ref": "<GMAIL_THREAD_ID>", "who": "<PARTNER>", "what": "contract question, needs a reply", "since": "2026-01-01T09:40:00"}
+ ]}
