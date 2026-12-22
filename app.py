@@ -472,8 +472,8 @@ class OfficeWindow(Gtk.ApplicationWindow):
             tip.set_text(f"{obj.name}  ·  pid {obj.pid}{detail}\nclick: "
                          f"{'open its Remote Control page' if obj.host else 'bring its tab to front'}{extra}")
         elif kind == "bot":
-            tip.set_text("Your personal bot — a note is waiting for you. Click: open ChatGPT" if self.off.bot_unread
-                         else "Your personal bot — chilling. Click: open ChatGPT")
+            tip.set_text(f"{render.BOT_NAME.capitalize()} — a note is waiting for you. Click: open {render.BOT_APP}" if self.off.bot_unread
+                         else f"{render.BOT_NAME.capitalize()} — chilling. Click: open {render.BOT_APP}")
         elif kind in ("compact", "compact-off"):
             tip.set_text("Compact: the coordinator first saves this session's open work to memory, then you get\n"
                          "its tab with /compact on the clipboard (Ctrl+Shift+V, Enter). Idle sessions only.")
@@ -536,20 +536,21 @@ class OfficeWindow(Gtk.ApplicationWindow):
             self.say(f"focus failed: {e.message}")
 
     def open_bot(self):
-        """the bot lives in the ChatGPT app: launching it again raises the running window
+        """the bot lives in the ChatGPT app (or AGENT_OFFICE_BOT_APP): launching it again raises the running window
         (our launch context carries the Wayland activation token)."""
         now = time.monotonic()
         if now - getattr(self, "_bot_at", 0) < 2:          # one launch per click, never a burst
             return
         self._bot_at = now
-        info = desktop_app("chatgpt.desktop")
+        name = render.BOT_APP if render.BOT_APP.endswith(".desktop") else render.BOT_APP.lower() + ".desktop"
+        info = desktop_app(name)
         if info is None:
-            self.say("ChatGPT app not found (chatgpt.desktop)")
+            self.say(f"{render.BOT_APP} app not found ({name})")
             return
         try:
             info.launch([], self.get_display().get_app_launch_context())
         except GLib.Error as e:
-            self.say(f"ChatGPT: {e.message}")
+            self.say(f"{render.BOT_APP}: {e.message}")
 
     def handoff(self, s):
         self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value("/compact"))

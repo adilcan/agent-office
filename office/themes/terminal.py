@@ -606,7 +606,7 @@ class Terminal:
             lc, lr, lw, lh = L.bot
             hits.append(("bot", None, (L.x(lc), L.y(lr), lw * CW, lh * CH)))
             if lw >= 20:                                    # his name tag; the cloud itself is animated
-                T.put(cr, L.x(lc + 13), L.y(lr + lh - 1), "your bot ›", SOFT)
+                T.put(cr, L.x(lc + 13), L.y(lr + lh - 1), f"{render.BOT_NAME} ›", SOFT)
                 if off.bot_unread:                        # the coordinator's flag: a note is waiting (never its text)
                     k = max(1, round(1.5 * L.g)) * L.u / render.S
                     cr.save()

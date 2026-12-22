@@ -14,6 +14,8 @@ Click:  remote session -> the same session in the Claude app;  local -> its iTer
         or the Claude app when it runs there.
 Env:    AGENT_OFFICE_HOST (ssh host with key login; unset: this Mac only), AGENT_OFFICE_REMOTE_DIR
         (the checkout over there, default "~/agent-office"). macos/install.sh sets both.
+        AGENT_OFFICE_BOT: the name under the cloud, 8 letters at most (default "your bot");
+        AGENT_OFFICE_BOT_APP: the app a click on it opens (default "ChatGPT").
 Needs:  brew install gtk4 pygobject3 py3cairo font-dejavu
 """
 import atexit
@@ -439,7 +441,13 @@ class Window(app.OfficeWindow):
             app.GLib.idle_add(lambda: self.say(f"{s.name}: {msg}") and False)
 
     def open_bot(self):
-        self.open("https://chatgpt.com/")
+        name = app.render.BOT_APP
+        if subprocess.run(["/usr/bin/open", "-a", name], capture_output=True).returncode == 0:
+            return
+        if name == "ChatGPT":                                   # not installed: its web page
+            self.open("https://chatgpt.com/")
+        else:
+            self.say(f"{name}: no such app")
 
     def on_tooltip(self, area, x, y, keyboard, tip):
         kind, s = self.hit(x, y)

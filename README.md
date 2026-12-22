@@ -26,8 +26,9 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Two looks (`Terminal`, `Orbital Lab`) and two casts (`Claudes`, `Critters`), switched live
   from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
 - The X button only minimizes; quit from the palette menu.
-- Your personal bot, a cloud on a throne, opens the ChatGPT desktop app when clicked and says "WE MAJOR"
-  every five minutes. It is a mascot; it has no other job.
+- Your personal bot, a cloud on a throne, opens the ChatGPT desktop app (or another) when clicked and says "WE MAJOR"
+  every five minutes. It is a mascot; it has no other job. Name it with `AGENT_OFFICE_BOT`
+  and give it another app with `AGENT_OFFICE_BOT_APP`, e.g. `Grok` (`--bot` and `--bot-app` in `macos/install.sh`).
 
 On Linux the window is read-only: it polls local files every 2 s, makes no network calls, calls no LLM, and
 never opens session transcripts. (The macOS version differs, see [macOS](#macos).) (The optional tooling in `supervisor/` is a different matter: it

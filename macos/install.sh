@@ -1,17 +1,21 @@
 #!/bin/zsh
 # Makes "~/Applications/Agent Office.app", a launcher for mac.py.
-#   install.sh [--host SSH_HOST] [--remote-dir DIR] [--login]
+#   install.sh [--host SSH_HOST] [--remote-dir DIR] [--bot NAME] [--bot-app APP] [--login]
 #     --host        also show (and report to) this Linux machine
 #     --remote-dir  the checkout over there, default ~/agent-office
+#     --bot         the name under the cloud, 8 letters at most
+#     --bot-app     the app a click on it opens, default ChatGPT
 #     --login       start at login (a LaunchAgent)
 set -e
-host="" dir="~/agent-office" login=0
+host="" dir="~/agent-office" login=0 bot="" botapp=""
 while (( $# )); do
   case $1 in
     --host) host=${2:?--host needs an ssh host}; shift 2 ;;
     --remote-dir) dir=${2:?--remote-dir needs a path}; shift 2 ;;
+    --bot) bot=${2:?--bot needs a name}; shift 2 ;;
+    --bot-app) botapp=${2:?--bot-app needs an app name}; shift 2 ;;
     --login) login=1; shift ;;
-    *) sed -n '2,6p' "$0"; exit 2 ;;
+    *) sed -n '2,8p' "$0"; exit 2 ;;
   esac
 done
 repo=${0:A:h:h}
@@ -41,7 +45,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 cat > "$app/Contents/MacOS/agent-office" <<RUN
 #!/bin/zsh -l
-export AGENT_OFFICE_HOST=${(q)host} AGENT_OFFICE_REMOTE_DIR=${(qq)dir}
+export AGENT_OFFICE_HOST=${(q)host} AGENT_OFFICE_REMOTE_DIR=${(qq)dir} AGENT_OFFICE_BOT=${(qq)bot}
+export AGENT_OFFICE_BOT_APP=${(qq)botapp}
 mkdir -p -m 700 ~/Library/Caches/agent-office
 exec ${(q)py} -B ${(q)repo}/mac.py >> ~/Library/Caches/agent-office/app.log 2>&1
 RUN

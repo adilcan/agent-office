@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import hashlib
 import math
+import os
 import random
 
 import cairo
@@ -23,6 +24,9 @@ gi.require_foreign("cairo")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
+
+BOT_NAME = os.environ.get("AGENT_OFFICE_BOT", "").strip()[:8] or "your bot"     # the cloud's name tag
+BOT_APP = os.environ.get("AGENT_OFFICE_BOT_APP", "").strip() or "ChatGPT"      # what a click on it opens
 
 from .model import COORDINATOR, dozing  # noqa: E402
 
@@ -520,7 +524,7 @@ def draw_header(cr, L, off, toast, private):
         text(cr, sub, PAD + 2, 32, 8, col, width=sub_w, mono=True)
     if L.bot:                                     # the bot's name tag (the cloud itself is animated)
         lx, ly = L.bot
-        text(cr, "your bot ›", lx + 82, ly + 33, 8, "#dbe4f5", True, mono=True)
+        text(cr, f"{BOT_NAME} ›", lx + 82, ly + 33, 8, "#dbe4f5", True, mono=True)
         if off.bot_unread:                        # the coordinator's flag: a note is waiting (never its text)
             sc = 1.9
             cr.save()
