@@ -9,6 +9,7 @@ Sources (all local files, never transcripts, never network):
                 <pid>.notified touched at every turn end
 """
 import collections
+import glob
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ COORDINATOR = os.environ.get("AGENT_OFFICE_COORDINATOR", "SUPERVISOR").upper()  
 STATUS = os.path.join(STATE, "status.json")
 PENDING = os.path.join(STATE, "pending.json")
 REQUESTS = os.path.join(STATE, "requests")
+REMOTE = os.path.join(STATE, "remote")      # <host>.json: sessions another machine reports (mac.py)
 HUD = os.path.expanduser("~/.claude/plugins/claude-hud/context-cache")
 TABS = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "claude-tabs")
 
@@ -51,6 +53,8 @@ class Session:
     cpu: float = 0.0           # % of one core, Claude process + its children
     rss: int = 0               # bytes, same tree
     cpu_hist: tuple = ()       # its last cpu samples, oldest first (one per RES_EVERY s)
+    host: str = ""             # set: it runs on that other machine
+    url: str = ""              # its Remote Control page
 
 
 @dataclass
@@ -146,6 +150,20 @@ def hud_file(cwd, sid):
     return os.path.join(HUD, hashlib.sha256(transcript.encode()).hexdigest() + ".json")
 
 
+def remote_sessions(now, fresh=60):
+    """Sessions other machines reported less than `fresh` seconds ago."""
+    known, out = set(Session.__dataclass_fields__), []
+    for path in sorted(glob.glob(os.path.join(REMOTE, "*.json"))):
+        d = _json(path)
+        if not isinstance(d, dict) or now - float(d.get("updated") or 0) > fresh:
+            continue
+        for r in d.get("sessions") or []:
+            s = Session(**{k: v for k, v in r.items() if k in known})
+            s.cpu_hist = tuple(s.cpu_hist)
+            out.append(s)
+    return out
+
+
 class Reader:
     """Keeps a little memory between polls (hud token counters, first-seen-waiting)."""
 
@@ -172,7 +190,7 @@ class Reader:
                 pid = int(s.get("pid") or 0)
             except ValueError:
                 pid = 0
-            if not _alive(pid):
+            if s.get("host") or not _alive(pid):         # host: read live from remote/ below
                 continue
             off.sessions.append(self._session(s, pid, snap_t, now))
         off.sessions.sort(key=lambda x: (x.name.upper() != COORDINATOR, x.name.lower()))   # coordinator first
@@ -194,6 +212,7 @@ class Reader:
         off.self_cpu, off.self_rss = self._res["self"]
         off.sys_cpu, (off.mem_total, off.mem_used) = self._res["sys"]
 
+        off.sessions += remote_sessions(now)
         for s in off.sessions:
             if s.state == "waiting":
                 off.items.append(Item(id=f"session-{s.pid}", kind="session", who=s.name,

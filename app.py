@@ -17,6 +17,7 @@ Keys:   Ctrl+H hide/show the activity texts (screen sharing)
 """
 import json
 import os
+import signal
 import sys
 import time
 import traceback
@@ -252,9 +253,9 @@ class OfficeWindow(Gtk.ApplicationWindow):
         try:                                                           # SIGUSR1 -> snapshot.png
             gi.require_version("GLibUnix", "2.0")
             from gi.repository import GLibUnix
-            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, 10, self.snapshot)
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.snapshot)
         except (ValueError, ImportError):
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, 10, self.snapshot)
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.snapshot)
         GLib.timeout_add(POLL_MS, self.poll)
         GLib.timeout_add(FRAME_MS, self.frame)
 
@@ -468,7 +469,8 @@ class OfficeWindow(Gtk.ApplicationWindow):
             detail = "" if self.private else "\n" + "\n".join(
                 x for x in (obj.doing and f"doing: {obj.doing}", obj.last_reply and f"last reply: {obj.last_reply}",
                             obj.last_ask and f"you asked: {obj.last_ask}") if x)
-            tip.set_text(f"{obj.name}  ·  pid {obj.pid}{detail}\nclick: bring its tab to front{extra}")
+            tip.set_text(f"{obj.name}  ·  pid {obj.pid}{detail}\nclick: "
+                         f"{'open its Remote Control page' if obj.host else 'bring its tab to front'}{extra}")
         elif kind == "bot":
             tip.set_text("Your personal bot — a note is waiting for you. Click: open ChatGPT" if self.off.bot_unread
                          else "Your personal bot — chilling. Click: open ChatGPT")
@@ -519,6 +521,13 @@ class OfficeWindow(Gtk.ApplicationWindow):
             return ""
 
     def focus(self, pid, name, state):
+        s = next((s for s in self.off.sessions if s.host and s.pid == pid and s.name == name), None)
+        if s:                                              # on another machine: its Remote Control page
+            if s.url:
+                Gtk.UriLauncher.new(s.url).launch(self, None, None, None)
+            else:
+                self.say(f"{name}: Remote Control is off in this session.")
+            return
         argv = ["/usr/bin/python3", "-I", os.path.join(HERE, "focus.py"), str(pid), name, state,
                 self.activation_token()]
         try:

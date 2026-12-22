@@ -335,6 +335,36 @@ def check_slot(c, lt):
     return None
 
 
+def remote_rows(t, emit, nudges):
+    """Sessions of other machines (state/remote/<host>.json, pushed by the Agent Office there; stale after 2 min)."""
+    rows = []
+    for fn in glob.glob(os.path.join(STATE, "remote", "*.json")):
+        d = load(fn, {})
+        if t - (d.get("updated") or 0) > 120:
+            continue
+        for s in d.get("sessions", []):
+            sid, name, asks = s["sid"], s["name"], s.get("why") == "question"
+            human_ts, end_ts, since = s.get("human_ts") or 0, s.get("turn_end") or 0, s.get("since") or 0
+            blocked = s["state"] == "waiting" and not asks
+            rows.append({"name": name, "pid": s["pid"], "sid": sid, "status": "idle" if asks else s["state"],
+                         "waitingFor": "prompt" if blocked else None, "where": s["host"], "host": s["host"],
+                         "url": s.get("url"), "context": s.get("context"), "last_human": iso(human_ts),
+                         "last_turn_end": iso(end_ts), "human_ts": human_ts, "end_ts": end_ts, "cwd": s.get("cwd"),
+                         "asks_you": asks, "last_ask": s.get("last_ask"), "last_reply": s.get("last_reply"),
+                         "doing": s.get("doing"), "doing_ts": s.get("doing_ts")})
+            if blocked and since and t - since >= PROMPT_WAIT and human_ts < since:
+                emit(f"waiting:{sid}:{int(since)}", {"type": "waiting", "session": name, "sid": sid, "host": s["host"],
+                                                     "detail": "prompt", "since": iso(since)})
+                if t - since >= WAIT_MIN:
+                    nudges.append(f"nudge:wait:{sid}:{int(since)}")
+            if asks and t - end_ts >= WAIT_MIN:
+                emit(f"your_move:{sid}:{int(end_ts)}", {"type": "your_move", "session": name, "sid": sid,
+                                                        "host": s["host"], "since": iso(end_ts),
+                                                        "last_text": s.get("last_reply")})
+                nudges.append(f"nudge:ask:{sid}:{int(end_ts)}")
+    return rows
+
+
 def scan():
     os.makedirs(INBOX, exist_ok=True)
     seen = load(SEEN, {})
@@ -403,6 +433,8 @@ def scan():
                                "key": f"context:{sid}:{int(t)}"})
             elif ctx < CTX_REARM:
                 ctx_armed.pop(sid, None)
+
+    rows += remote_rows(t, emit, nudges)
 
     # usage
     u = load(USAGE, {})

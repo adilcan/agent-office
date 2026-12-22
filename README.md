@@ -21,7 +21,7 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
   its process tree.
 - Header: 5-hour / 7-day usage, machine CPU and RAM, a small CPU graph.
 - Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`.
-- Click a session → its terminal tab comes to the front (Ptyxis, via AT-SPI). Click an inbox
+- Click a session → its terminal tab comes to the front (Ptyxis on Linux, iTerm2 on macOS). Click an inbox
   row → its link or its session.
 - Two looks (`Terminal`, `Orbital Lab`) and two casts (`Claudes`, `Critters`), switched live
   from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
@@ -29,13 +29,13 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Your personal bot, a cloud on a throne, opens the ChatGPT desktop app when clicked and says "WE MAJOR"
   every five minutes. It is a mascot; it has no other job.
 
-The window is read-only: it polls local files every 2 s, makes no network calls, calls no LLM, and
-never opens session transcripts. (The optional tooling in `supervisor/` is a different matter: it
+On Linux the window is read-only: it polls local files every 2 s, makes no network calls, calls no LLM, and
+never opens session transcripts. (The macOS version differs, see [macOS](#macos).) (The optional tooling in `supervisor/` is a different matter: it
 reads transcripts and runs a headless Claude; see its README.)
 
 ## Try it
 
-Needs Linux, Python 3 and GTK 4 with PyGObject (`python3-gi`, `gir1.2-gtk-4.0`, `python3-cairo`).
+On Linux it needs Python 3 and GTK 4 with PyGObject (`python3-gi`, `gir1.2-gtk-4.0`, `python3-cairo`).
 
 ```sh
 python3 app.py --demo                      # a made-up office, reads nothing
@@ -46,7 +46,7 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 ## How it works
 
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
-drawing, `office/themes/` the looks, `focus.py` the tab switcher.
+drawing, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
 `~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was
@@ -127,6 +127,44 @@ systemd-run --user --unit=agent-office --collect -p MemoryMax=300M python3 ~/age
 
 Tested on Ubuntu 26.04, GNOME 50 on Wayland, with Ptyxis as the terminal. About 3 % of one core
 while visible, none while hidden, about 100 MB of memory.
+
+## macOS
+
+`mac.py` is the same window for a Mac with iTerm2 and/or the Claude desktop app. It needs no status writer: it
+finds the sessions of the Mac by itself. With an ssh host it also shows the sessions of your Linux machine.
+
+```sh
+brew install gtk4 pygobject3 py3cairo && brew install --cask font-dejavu
+git clone https://github.com/adilcan/agent-office ~/agent-office
+~/agent-office/macos/install.sh                      # this Mac only
+~/agent-office/macos/install.sh --host mybox --login  # plus the sessions on "mybox"; start at login
+```
+
+This makes `~/Applications/Agent Office.app`. `--host` takes an ssh host that logs in with a key and has this
+repo and its status writer; `--remote-dir` says where the repo is there (default `~/agent-office`).
+
+| Session | Click |
+| --- | --- |
+| on the Mac, in iTerm2 | selects its tab (macOS asks once for permission to control iTerm2) |
+| on the Mac, in the Claude app | opens it there; idle ones stay listed until you archive them |
+| on the Linux machine | opens it in the Claude app (the session needs Remote Control) |
+
+With `--host` the Mac's sessions travel the other way too, over the same ssh connection, into
+`remote/mac.json` in the state directory there. The Linux office then draws them as `mac · name` (click: the
+Remote Control page), and `claude-watch` reports them to the coordinator. This works while the Mac's window runs,
+minimized included.
+
+What to know:
+
+- Unlike the Linux window, this one reads the tail of the Mac's session transcripts, for the last ask and reply.
+  With `--host`, those short texts are stored on the Linux machine.
+- The compact button does nothing here. Sessions in the Claude app show no context %.
+- With `--host`, usage, CPU and RAM in the header are the Linux machine's. Without it they are the Mac's, and
+  usage needs `~/.local/state/claude-supervisor/usage.json` from claude-hud (`externalUsageWritePath`).
+- The `claude://` links and the app's session files are not a documented interface; an update may change them.
+- Log and snapshot (`kill -USR1`) are in `~/Library/Caches/agent-office/`.
+
+Tested on macOS 26.6 (Apple silicon) with Homebrew's GTK 4.24; about 10 % of one core and 120 MB while visible.
 
 ## Notes
 

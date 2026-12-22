@@ -24,6 +24,16 @@ Shared memory: the auto memory dir is the same as the other sessions' — read M
   (Remote Control and claude-tabs pick it up automatically.)
 - `claude-tabs restore` — reopens pinned/recorded sessions that are not running (General problems etc.).
 
+## Sessions on the user's Mac (only if `mac.py` runs there with this host)
+The Agent Office window on the Mac pushes its sessions to `~/.local/state/claude-supervisor/remote/mac.json`;
+`claude-watch status` lists them as `mac · <name>` with `[mac]`, and `waiting` / `your_move` events from there carry
+`"host": "mac"`. There are no `context` events for them.
+- Message them like the others: ListAgents shows them as Remote Control sessions, without the `mac · ` prefix.
+- Same engagement, approval and notification rules. In a push, say that it is on the Mac.
+- They have the Mac's files and their own memory directory, so give paths and context in full.
+- `claude-watch human` and `claude-tabs` cover this machine only.
+- No `[mac]` rows = the window there is closed or the Mac sleeps. That is normal, not an incident.
+
 ## Events (from claude-watch; each arrives once)
 - `waiting` — a session is blocked on a permission prompt / question for ≥1 min (other waits 15 min); these pushes
   skip the 10-min spacing rule. `your_move` — a session ended its turn with a question ≥15 min ago, no reply.
