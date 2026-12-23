@@ -218,7 +218,7 @@ class Reader:
         off.sessions += remote_sessions(now)
         for s in off.sessions:
             if s.state == "waiting":
-                off.items.append(Item(id=f"session-{s.pid}", kind="session", who=s.name,
+                off.items.append(Item(id=f"session-{s.host and s.host + '-'}{s.pid}", kind="session", who=s.name,
                                       what="needs approval" if s.why == "approval" else "asked you a question",
                                       since=str(s.since), session_pid=s.pid))
         pj = _json(PENDING)

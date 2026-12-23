@@ -40,7 +40,7 @@ def load_conf():
 
 def save_conf(conf):
     os.makedirs(os.path.dirname(CONF), exist_ok=True)
-    tmp = CONF + ".tmp"
+    tmp = f"{CONF}.{os.getpid()}.tmp"               # its own: a window and a tui.py may save at the same moment
     with open(tmp, "w") as f:
         json.dump(conf, f)
     os.replace(tmp, CONF)
@@ -59,7 +59,8 @@ class Compact:
 
     def __init__(self):
         self.st = {}
-        self.restore()
+        if not DEMO:
+            self.restore()
 
     def restore(self):
         try:
@@ -154,6 +155,7 @@ class Desk:
         self.pins = pins.clean(self.conf.get("pins"))
         self.off = self.read()
         self.hits, self.L = [], None
+        self.drawn = self.off                       # what the hit areas were made from
         self.press, self.drag = None, None          # what the button went down on; (session, x, y) while dragged
         self.menu_sid = None
         self.cache, self.cache_key = None, None
@@ -206,6 +208,14 @@ class Desk:
         usage = json.dumps(o.usage, sort_keys=True)
         return (w, h, sf, sess, items, comp, usage, int(o.sys_cpu), o.mem_used >> 26,
                 o.status_age > 180, toast, self.private, json.dumps(o.pins), o.bot_unread, self.theme.NAME, render.CAST)
+
+    def renew_hits(self):
+        """After a poll that left the picture as it was (the same static_key): the same areas, for the sessions and
+        rows as they are now. Their tooltip and their click use more than the picture shows."""
+        if self.drawn is not self.off:
+            now = {id(a): b for a, b in zip(self.drawn.sessions + self.drawn.items, self.off.sessions + self.off.items)}
+            self.hits = [(kind, now.get(id(obj), obj), area) for kind, obj, area in self.hits]
+            self.drawn = self.off
 
     def hit(self, x, y):
         if self.drag:                               # nothing else reacts to the pointer meanwhile
@@ -368,7 +378,8 @@ class Desk:
             if obj.link:
                 self.open_link(obj.link)
             elif obj.session_pid:
-                s = next((s for s in self.off.sessions if s.pid == obj.session_pid), None)
+                s = next((s for s in self.off.sessions    # the name too: another machine may have the same pid
+                          if s.pid == obj.session_pid and s.name == obj.who), None)
                 if s:
                     self.focus(s.pid, s.name, s.state)
         self.redraw()

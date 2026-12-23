@@ -50,9 +50,9 @@ threading.Thread(target=take, daemon=True).start()
 r = Reader()
 while True:
     d = dataclasses.asdict(r.read())
-    away = {s["pid"] for s in d["sessions"] if s["host"]}
+    away = {(s["pid"], s["name"]) for s in d["sessions"] if s["host"]}
     d["sessions"] = [s for s in d["sessions"] if not s["host"]]
-    d["items"] = [i for i in d["items"] if i["session_pid"] not in away]
+    d["items"] = [i for i in d["items"] if (i["session_pid"], i["who"]) not in away]
     d["cpu_hist"] = [round(x, 1) for x in d["cpu_hist"]]
     ids = {}
     for p in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):

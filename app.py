@@ -194,7 +194,8 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             hits = self.theme.draw_static(c, L, self.off, self.compact.st, toast, self.private)
             g = L.g
             self.hits = [(k, o, (x * g, y * g, ww * g, hh * g)) for k, o, (x, y, ww, hh) in hits]
-            self.L, self.cache, self.cache_key = L, surf, key
+            self.L, self.cache, self.cache_key, self.drawn = L, surf, key, self.off
+        self.renew_hits()
 
     def snapshot(self):
         """SIGUSR1: write the current frame to $XDG_RUNTIME_DIR/agent-office/snapshot.png."""
