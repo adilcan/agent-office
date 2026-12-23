@@ -320,7 +320,7 @@ class OfficeWindow(Gtk.ApplicationWindow):
         toast = self.toast if time.time() < self.toast_until else ""
         sess = tuple((s.sid, s.name, s.state, s.why, s.context, s.last_ask, s.last_reply, s.doing,
                       s.todo, s.todo_done, int(s.cpu), s.rss >> 22, int((o.now - s.since) // 60) if s.since else 0,
-                      int((o.now - s.doing_ts) // 60) if s.doing_ts else 0, render.mode_of(s, o.now))
+                      int((o.now - s.doing_ts) // 60) if s.doing_ts else 0, render.mode_of(s, o.now), bool(s.clients))
                      for s in o.sessions)
         items = tuple((i.id, i.who, i.what, render.since_label(i.since, o.now)) for i in o.items)
         comp = tuple(sorted((k, v["phase"]) for k, v in self.compact.st.items()))

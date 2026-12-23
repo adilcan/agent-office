@@ -21,8 +21,8 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
   its process tree.
 - Header: 5-hour / 7-day usage, machine CPU and RAM, a small CPU graph.
 - Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`.
-- Click a session → its terminal tab comes to the front (Ptyxis on Linux, iTerm2 on macOS). Click an inbox
-  row → its link or its session.
+- Click a session → its terminal tab comes to the front (Ptyxis on Linux, iTerm2 on macOS; one in
+  tmux on macOS gets a new Ghostty window). Click an inbox row → its link or its session.
 - The coordinator always sits first on deck. Drag any other session to another place, also between "on deck" and
   "resting": it is pinned there, whatever its state. A click on its pin (or right-click → Unpin) lets it go; the
   sessions without a pin fill the other places, most urgent first.
@@ -134,8 +134,9 @@ while visible, none while hidden, about 100 MB of memory.
 
 ## macOS
 
-`mac.py` is the same window for a Mac with iTerm2 and/or the Claude desktop app. It needs no status writer: it
-finds the sessions of the Mac by itself. With an ssh host it also shows the sessions of your Linux machine.
+`mac.py` is the same window for a Mac with iTerm2, tmux in Ghostty and/or the Claude desktop app. It needs no
+status writer: it finds the sessions of the Mac by itself. With an ssh host it also shows the sessions of your
+Linux machine.
 
 ```sh
 brew install gtk4 pygobject3 py3cairo && brew install --cask font-dejavu
@@ -150,6 +151,7 @@ repo and its status writer; `--remote-dir` says where the repo is there (default
 | Session | Click |
 | --- | --- |
 | on the Mac, in iTerm2 | selects its tab (macOS asks once for permission to control iTerm2) |
+| on the Mac, in tmux, with Ghostty installed | attaches to it in a new Ghostty window where you are, also when a terminal shows it already (macOS asks once for permission to control Ghostty) |
 | on the Mac, in the Claude app | opens it there; idle ones stay listed until you archive them |
 | on the Linux machine | opens it in the Claude app (the session needs Remote Control) |
 
@@ -162,6 +164,10 @@ What to know:
 
 - Unlike the Linux window, this one reads the tail of the Mac's session transcripts, for the last ask and reply.
   With `--host`, those short texts are stored on the Linux machine.
+- A small monitor behind a name: its tmux session is open in a terminal; the tooltip says in how many. All of them
+  show the same window of it, by default in the size of the one used last.
+- Only the tmux server that a plain `tmux` command talks to is looked at. A session that iTerm2 shows through its
+  own tmux mode (`tmux -CC`) is left to iTerm2.
 - The compact button does nothing here. Sessions in the Claude app show no context %.
 - With `--host`, usage, CPU and RAM in the header are the Linux machine's. Without it they are the Mac's, and
   usage needs `~/.local/state/claude-supervisor/usage.json` from claude-hud (`externalUsageWritePath`).

@@ -505,6 +505,12 @@ class Terminal:
         render.draw_pin(cr, L.x(col), L.y(row) + (2 * L.cw - 7 * d) // 2 * L.u, d * L.u, AMBER)
         hits.append(("pin", s, (L.x(col - 1), L.y(row), 3 * CW, CH)))
 
+    @staticmethod
+    def _screen(cr, L, col, row):
+        """The mark of a tmux session that a terminal is attached to."""
+        d = max(1, round(L.cw / 5))
+        render.draw_screen(cr, L.x(col), L.y(row) + (2 * L.cw - 7 * d) // 2 * L.u, d * L.u, CYAN)
+
     # ------------------------------------------------------------ static layer
     def draw_static(self, cr, L, off, compact=None, toast="", private=False):
         compact, hits = compact or {}, []
@@ -676,12 +682,14 @@ class Terminal:
         else:
             sx, k.spin = tx + tw + 2, None
         pinned = s.sid in L.pinned
-        name = fit(clean(s.name), sx - 2 - tx - (2 if coord or pinned else 0))
+        name = fit(clean(s.name), sx - 2 - tx - (2 if coord or pinned else 0) - (2 if s.clients else 0))
         end = tx + T.put(cr, L.x(tx), y, name, GOLD if coord else BRIGHT, True)
         if coord:
             T.put(cr, L.x(end + 1), y, "◆", GOLD)
         elif pinned:
             self._pin(cr, L, s, end + 1, k.r, hits)
+        if s.clients:
+            self._screen(cr, L, end + (3 if coord or pinned else 1), k.r)
         main, kind, sub = kit.story(s, m, off.now)
         if private:
             main, sub = HIDDEN, ""
@@ -744,9 +752,14 @@ class Terminal:
                 since = "working" if m == "busy" else f"{m} {since}".strip()
             if s.sid in L.pinned:
                 room -= 2
+            if s.clients:
+                room -= 2
             x = nx + T.put(cr, L.x(nx), y, fit(name, room), "#c9ced6" if m == "doze" else BRIGHT, True)
             if s.sid in L.pinned:
                 self._pin(cr, L, s, x + 1, e.r, hits)
+                x += 2
+            if s.clients:
+                self._screen(cr, L, x + 1, e.r)
                 x += 2
             if since and cells(name) + 3 + cells(since) <= room:
                 x += T.put(cr, L.x(x), y, " · ", FAINT)

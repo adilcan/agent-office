@@ -40,7 +40,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>Brings the iTerm2 tab of a Claude session to the front.</string>
+<key>NSAppleEventsUsageDescription</key><string>Shows the terminal of a Claude session (iTerm2 or Ghostty).</string>
 </dict></plist>
 PLIST
 cat > "$app/Contents/MacOS/agent-office" <<RUN

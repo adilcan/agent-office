@@ -585,12 +585,22 @@ COMPACT_LABEL = {None: "COMPACT", "armed": "CONFIRM?", "wait": "SAVING…", "rea
 
 
 PIN = (".XXX.", ".XXX.", ".XXX.", "XXXXX", "..X..", "..X..", "..X..")
+SCREEN = (".....", "XXXXX", "X...X", "X...X", "XXXXX", "..X..", ".XXX.")
 
 
 def draw_pin(cr, x, y, dot, col):
     """The mark of a pinned session: a pushpin of 5x7 dots, dot units each."""
+    _dots(cr, PIN, x, y, dot, col)
+
+
+def draw_screen(cr, x, y, dot, col):
+    """The mark of a tmux session that a terminal is attached to: a small monitor, as big as the pin."""
+    _dots(cr, SCREEN, x, y, dot, col)
+
+
+def _dots(cr, rows, x, y, dot, col):
     cr.set_source_rgba(*rgb(col))
-    for j, row in enumerate(PIN):
+    for j, row in enumerate(rows):
         for i, ch in enumerate(row):
             if ch == "X":
                 cr.rectangle(x + i * dot, y + j * dot, dot, dot)
@@ -643,16 +653,21 @@ def draw_card(cr, L, i, s, off, compact, private, hits):
     cr.stroke()
     text(cr, chip, cx + 6, cy + (16 - chh) / 2, 7.5, col, True, mono=True, spacing=0.6)
     if coord:
-        nw, _ = text(cr, s.name, tx, y + 8, 11.5, GOLD, True, width=tw - 96)
+        nw, _ = text(cr, s.name, tx, y + 8, 11.5, GOLD, True, width=tw - 96 - (26 if s.clients else 0))
         tag = "◆ COORDINATOR"
         tgw, tgh = measure(cr, tag, 7, True, True, 0.6)
         rrect(cr, tx + nw + 8, y + 10, tgw + 10, 14, 3)
         cr.set_source_rgba(*rgb(GOLD, 0.15))
         cr.fill()
         text(cr, tag, tx + nw + 13, y + 10 + (14 - tgh) / 2, 7, GOLD, True, mono=True, spacing=0.6)
+        if s.clients:
+            draw_screen(cr, tx + nw + tgw + 25, y + 10, 1.7, CYAN)
     else:
         pinned = s.sid in L.pinned
-        nw, _ = text(cr, s.name, tx, y + 8, 11.5, TXT, True, width=tw - (18 if pinned else 0))
+        nw, _ = text(cr, s.name, tx, y + 8, 11.5, TXT, True,
+                     width=tw - (18 if pinned else 0) - (18 if s.clients else 0))
+        if s.clients:
+            draw_screen(cr, tx + nw + (25 if pinned else 7), y + 10, 1.7, CYAN)
         if pinned:
             draw_pin(cr, tx + nw + 7, y + 10, 1.7, AMBER)
             hits.append(("pin", s, (tx + nw + 2, y + 5, 19, 22)))

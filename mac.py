@@ -11,7 +11,8 @@ The status writer and the coordinator (supervisor/) stay on the Linux machine. T
            transcripts (parsed by supervisor/bin/claude-watch's own functions).
 
 Click:  remote session -> the same session in the Claude app;  local -> its iTerm2 tab,
-        or the Claude app when it runs there.
+        or the Claude app when it runs there. In tmux, with Ghostty installed: a new Ghostty
+        window attached to it, unless iTerm2 shows it through its own tmux mode (tmux -CC).
 Env:    AGENT_OFFICE_HOST (ssh host with key login; unset: this Mac only), AGENT_OFFICE_REMOTE_DIR
         (the checkout over there, default "~/agent-office"). macos/install.sh sets both.
         AGENT_OFFICE_BOT: the name under the cloud, 8 letters at most (default "your bot");
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -110,6 +112,16 @@ on run argv
 end run
 """
 
+# Typed into the window's own shell: a window opened with a command waits for a key after it ends.
+# No "activate": Ghostty comes to the front by itself once the window is there; before that, its last
+# window would come up, wherever that is.
+GHOSTTY = """
+on run argv
+  tell application id "com.mitchellh.ghostty" to new window with configuration {initial input:item 1 of argv}
+end run
+"""
+TMUX = shutil.which("tmux", path=os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin")
+
 
 def load_watch():
     path = os.path.join(HERE, "supervisor", "bin", "claude-watch")
@@ -118,6 +130,28 @@ def load_watch():
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_watch", loader))
     loader.exec_module(mod)
     return mod
+
+
+def tmux_panes():
+    """tty -> ((socket, pane), [is it iTerm2's own tmux mode, for each terminal attached]), from tmux."""
+    if not TMUX:
+        return {}
+    shown, found = collections.defaultdict(list), {}
+    try:                                         # -u: else a tmux without a locale garbles the socket's path
+        out = subprocess.run([TMUX, "-u", "list-clients", "-F", "client #{session_id} #{client_control_mode}", ";",
+                              "list-panes", "-a", "-F",  # a dead pane's tty may belong to another terminal by now
+                              "pane #{session_id} #{?pane_dead,,#{pane_tty}} #{pane_id} #{socket_path}"],
+                             capture_output=True, text=True, timeout=2).stdout
+        for line in out.splitlines():
+            kind, sess, rest = line.split(" ", 2)
+            if kind == "client":
+                shown[sess].append(rest == "1")
+            else:
+                tty, pane, sock = rest.split(" ", 2)
+                found.setdefault(tty, ((sock, pane), set()))[1].add(sess)    # grouped sessions share their panes
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return {tty: (at, [c for sess in ids for c in shown[sess]]) for tty, (at, ids) in found.items()}
 
 
 class Remote(threading.Thread):
@@ -178,7 +212,7 @@ class Local(threading.Thread):
         super().__init__(daemon=True)
         self.rows, self.watch = [], load_watch()
         self.sys_cpu, self.mem, self.cpu_hist, self._all = 0.0, (0, 0), collections.deque(maxlen=model.HIST), None
-        self._seen, self._cpu, self._hist, self._use, self._use_at = {}, {}, {}, {}, 0.0
+        self._seen, self._cpu, self._hist, self._use, self._use_at, self._tty = {}, {}, {}, {}, 0.0, {}
 
     def run(self):
         while True:
@@ -190,16 +224,17 @@ class Local(threading.Thread):
 
     def usage(self, pids):
         """pid -> (cpu %, rss) of each session's process tree, from one `ps`."""
-        out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,rss=,time="], capture_output=True, text=True,
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,rss=,time=,tty="], capture_output=True, text=True,
                              env={"LC_ALL": "C"}, timeout=10).stdout
-        kids, proc = collections.defaultdict(list), {}
+        kids, proc, self._tty = collections.defaultdict(list), {}, {}
         for line in out.splitlines():
-            p, pp, rss, t = line.split()
+            p, pp, rss, t, tty = line.split()
             sec = 0.0
             for part in re.split("[:-]", t):
                 sec = sec * 60 + float(part)
             proc[int(p)] = (int(rss) * 1024, sec)
             kids[int(pp)].append(int(p))
+            self._tty[int(p)] = f"/dev/{tty}"
         mono, res = time.monotonic(), {}
         self.machine({p: t for p, (_, t) in proc.items()}, mono)
         for pid in pids:
@@ -282,6 +317,7 @@ class Local(threading.Thread):
         pids = [r["pid"] for r in regs]
         if time.monotonic() - self._use_at >= model.RES_EVERY or set(pids) - set(self._use):
             self._use_at, self._use = time.monotonic(), self.usage(pids)
+        panes = tmux_panes()
         rows = []
         for r in regs:
             status = {"shell": "busy"}.get(r.get("status"), r.get("status") or "idle")
@@ -302,6 +338,8 @@ class Local(threading.Thread):
                               turn_end=end, cpu=cpu, rss=rss, cpu_hist=tuple(self._hist.get(r["pid"], ())), **act)
             s.human, s.web = human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
             s.app = (r.get("hostSessionId") or "") if r.get("entrypoint") == "claude-desktop" else ""
+            s.tmux, shown = panes.get(self._tty.get(r["pid"]), ((), []))
+            s.clients, s.iterm = len(shown), any(shown)
             rows.append(s)
         rows += self.parked({r.get("hostSessionId") for r in regs} | {r["sessionId"] for r in regs})
         return sorted(rows, key=lambda s: s.name.lower())
@@ -394,6 +432,9 @@ class Window(app.OfficeWindow):
     def __init__(self, a):
         super().__init__(a)
         self.compact = NoCompact(self)
+        self.attached = ("", 0.0)                   # the last session a click attached to, and when
+        self.ghostty = subprocess.run(["/usr/bin/open", "-Rb", "com.mitchellh.ghostty"],
+                                      capture_output=True).returncode == 0
         app.GLib.unix_signal_add(app.GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self.show_again)
         try:
             dock_icon(os.path.join(HERE, "icon.png"))
@@ -435,8 +476,28 @@ class Window(app.OfficeWindow):
                 self.say(f"{name}: Remote Control is off in this session.")
         elif s.app:
             self.open(f"{APP}continue?session={s.app}")
+        elif self.attaches(s):
+            now, (sid, at) = time.monotonic(), self.attached
+            if s.sid != sid or now - at > 1:     # a double click is one window
+                self.attached = (s.sid, now)
+                threading.Thread(target=self.attach, args=(s,), daemon=True).start()
         else:
             threading.Thread(target=self.iterm, args=(s,), daemon=True).start()
+
+    def attaches(self, s):
+        """Whether a click opens a new terminal on its tmux session."""
+        return self.ghostty and s.tmux and not s.iterm
+
+    def attach(self, s):
+        sock, pane = s.tmux                      # the server too: the new window's shell may know another one
+        cmd = f" exec {shlex.join([TMUX, '-S', sock, 'attach-session', '-t', pane])}\n"
+        try:
+            r = subprocess.run(["/usr/bin/osascript", "-e", GHOSTTY, cmd], capture_output=True, text=True, timeout=60)
+            msg = r.stderr.strip()[-120:] if r.returncode else ""
+        except (OSError, subprocess.SubprocessError) as e:
+            msg = str(e)[:120]
+        if msg:
+            app.GLib.idle_add(lambda: self.say(f"{s.name}: {msg}") and False)
 
     def iterm(self, s):
         try:
@@ -464,8 +525,12 @@ class Window(app.OfficeWindow):
             if not self.private:
                 lines += [f"{k}: {v}" for k, v in (("doing", s.doing), ("last reply", s.last_reply),
                                                    ("you asked", s.last_ask)) if v]
+            if s.clients:
+                lines.append(f"tmux: attached in {s.clients} terminal{'s' if s.clients > 1 else ''}")
             lines.append("click: open it in the Claude app" if s.host else
-                         "click: open it in the Claude app" if s.app else "click: bring its iTerm2 tab to front")
+                         "click: open it in the Claude app" if s.app else
+                         "click: attach in a new Ghostty window" if self.attaches(s) else
+                         "click: bring its iTerm2 tab to front")
             if not app.render.is_coord(s):
                 lines[-1] += "  ·  drag: move and pin it"
             tip.set_text("\n".join(lines))
