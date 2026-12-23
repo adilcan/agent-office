@@ -584,6 +584,19 @@ COMPACT_LABEL = {None: "COMPACT", "armed": "CONFIRM?", "wait": "SAVING…", "rea
                  "error": "FAILED ✕"}
 
 
+PIN = (".XXX.", ".XXX.", ".XXX.", "XXXXX", "..X..", "..X..", "..X..")
+
+
+def draw_pin(cr, x, y, dot, col):
+    """The mark of a pinned session: a pushpin of 5x7 dots, dot units each."""
+    cr.set_source_rgba(*rgb(col))
+    for j, row in enumerate(PIN):
+        for i, ch in enumerate(row):
+            if ch == "X":
+                cr.rectangle(x + i * dot, y + j * dot, dot, dot)
+    cr.fill()
+
+
 def draw_card(cr, L, i, s, off, compact, private, hits):
     x, y = L.cards[i]
     w, h = L.card_w, CARD_H
@@ -638,7 +651,11 @@ def draw_card(cr, L, i, s, off, compact, private, hits):
         cr.fill()
         text(cr, tag, tx + nw + 13, y + 10 + (14 - tgh) / 2, 7, GOLD, True, mono=True, spacing=0.6)
     else:
-        text(cr, s.name, tx, y + 8, 11.5, TXT, True, width=tw)
+        pinned = s.sid in L.pinned
+        nw, _ = text(cr, s.name, tx, y + 8, 11.5, TXT, True, width=tw - (18 if pinned else 0))
+        if pinned:
+            draw_pin(cr, tx + nw + 7, y + 10, 1.7, AMBER)
+            hits.append(("pin", s, (tx + nw + 2, y + 5, 19, 22)))
     glyph, gcol, main, second = activity(s, m, off.now)
     if private:
         main, second = "••••••  (details hidden — Ctrl+H)", ""

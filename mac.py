@@ -458,6 +458,8 @@ class Window(app.OfficeWindow):
                                                    ("you asked", s.last_ask)) if v]
             lines.append("click: open it in the Claude app" if s.host else
                          "click: open it in the Claude app" if s.app else "click: bring its iTerm2 tab to front")
+            if not app.render.is_coord(s):
+                lines[-1] += "  ·  drag: move and pin it"
             tip.set_text("\n".join(lines))
         elif kind in ("compact", "compact-off"):
             tip.set_text(COMPACT)

@@ -4,9 +4,10 @@
     layout(W, H, off, private=False)                    -> L (any object with .g = scale)
     draw_static(cr, L, off, compact, toast, private)    -> hit areas, topmost first
     draw_dynamic(cr, L, off, t, hover, major)           the animated layer, every frame
+    places(L)                                           -> where the sessions sit, for pins.target()
 
 cr is in design units (the caller scales by L.g). A hit area is (kind, obj, (x, y, w, h)) in
-design units; kinds: "session", "compact", "compact-off" (obj = Session), "item" (obj = Item),
+design units; kinds: "session", "pin", "compact", "compact-off" (obj = Session), "item" (obj = Item),
 "bot" (obj = None). hover is a session's sid, "bot" or None; major is the 0..1 strength
 of the "WE MAJOR" moment. A theme module lists its theme objects in THEMES."""
 import importlib

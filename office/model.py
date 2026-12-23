@@ -82,6 +82,7 @@ class Office:
     self_cpu: float = 0.0      # this app
     self_rss: int = 0
     bot_unread: bool = False # coordinator row: a note for the bot is waiting (status only, no text)
+    pins: list = field(default_factory=list)       # places given to sessions, set by the window (pins.py)
     pending_ok: bool = True    # pending.json was read and parsed (False: missing / half-written)
 
 

@@ -23,6 +23,9 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`.
 - Click a session → its terminal tab comes to the front (Ptyxis on Linux, iTerm2 on macOS). Click an inbox
   row → its link or its session.
+- The coordinator always sits first on deck. Drag any other session to another place, also between "on deck" and
+  "resting": it is pinned there, whatever its state. A click on its pin (or right-click → Unpin) lets it go; the
+  sessions without a pin fill the other places, most urgent first.
 - Two looks (`Terminal`, `Orbital Lab`) and two casts (`Claudes`, `Critters`), switched live
   from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
 - The X button only minimizes; quit from the palette menu.
@@ -47,7 +50,7 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 ## How it works
 
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
-drawing, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
+drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
 `~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was

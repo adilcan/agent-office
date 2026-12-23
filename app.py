@@ -34,7 +34,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from office import render, themes  # noqa: E402
+from office import pins, render, themes  # noqa: E402
 from office import demo  # noqa: E402
 from office.model import REQUESTS, Reader  # noqa: E402
 
@@ -46,6 +46,8 @@ MAJOR_S = 8.0                   # how long the bot's "WE MAJOR" banner shows
 MAJOR_EVERY_S = 5 * 60          # it shows this often, on the clock (:00, :05, ...), read or not -- and when the inbox empties
 ARM_S, WAIT_S, ERROR_S, READY_S = 5, 15 * 60, 90, 60 * 60
 TOAST_S = 15
+DRAG_PX = 8                     # the pointer moved this far with the button down: a drag, not a click
+HOLDS = ("session", "pin", "compact", "compact-off")     # hit areas that belong to a session
 
 
 # The title bar, 26 px instead of the theme's 47: small buttons, no minimum height. The last two
@@ -193,8 +195,11 @@ class OfficeWindow(Gtk.ApplicationWindow):
         render.set_cast(self.conf.get("cast"))
         self.reader = demo.Reader() if DEMO else Reader()
         self.compact = Compact()
-        self.off = self.reader.read()
+        self.pins = pins.clean(self.conf.get("pins"))
+        self.off = self.read()
         self.hits, self.L = [], None
+        self.press, self.drag = None, None          # what the button went down on; (session, x, y) while dragged
+        self.menu_sid = None
         self.cache, self.cache_key = None, None
         self.hover = None
         self.toast, self.toast_until = "", 0
@@ -214,10 +219,19 @@ class OfficeWindow(Gtk.ApplicationWindow):
             looks.append(th.LABEL, f"win.theme::{name}")
         for name, label in render.CASTS.items():
             casts.append(label, f"win.cast::{name}")
+        places = Gio.Menu()
+        places.append("Unpin all sessions", "win.unpin-all")
+        for name, kind, call in (("unpin-all", None, lambda v: self.set_pins([], "All sessions unpinned.")),
+                                 ("unpin", None, lambda v: self.unpin(self.menu_sid)),
+                                 ("pin", GLib.VariantType.new("s"), lambda v: self.pin_from_menu(v.get_string()))):
+            act = Gio.SimpleAction.new(name, kind)
+            act.connect("activate", lambda a, v, call=call: call(v))
+            self.add_action(act)
         leave = Gio.Menu()
         leave.append("Quit Agent Office", "app.quit")
         menu.append_section("Look", looks)
         menu.append_section("Characters", casts)
+        menu.append_section(None, places)
         menu.append_section(None, leave)
         self.theme_action = Gio.SimpleAction.new_stateful("theme", GLib.VariantType.new("s"),
                                                           GLib.Variant("s", self.theme.NAME))
@@ -235,9 +249,17 @@ class OfficeWindow(Gtk.ApplicationWindow):
         self.area.set_draw_func(self.on_draw)
         self.area.set_has_tooltip(True)
         self.area.connect("query-tooltip", self.on_tooltip)
-        click = Gtk.GestureClick(button=0)
-        click.connect("pressed", self.on_press)
+        click = Gtk.GestureClick(button=3)
+        click.connect("pressed", self.on_right_press)
         self.area.add_controller(click)
+        drag = Gtk.GestureDrag(button=1)                    # clicks too: a drag that went nowhere
+        drag.connect("drag-begin", self.on_drag_begin)
+        drag.connect("drag-update", self.on_drag_update)
+        drag.connect("drag-end", self.on_drag_end)
+        drag.connect("cancel", lambda *_: self.drop_drag())
+        self.area.add_controller(drag)
+        self.popover = Gtk.PopoverMenu(has_arrow=False, halign=Gtk.Align.START)
+        self.popover.set_parent(self.area)
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", self.on_motion)
         motion.connect("leave", lambda *_: self.set_hover(None))
@@ -260,8 +282,13 @@ class OfficeWindow(Gtk.ApplicationWindow):
         GLib.timeout_add(FRAME_MS, self.frame)
 
     # ------------------------------------------------------------ data + drawing
+    def read(self):
+        off = self.reader.read()
+        off.pins = self.pins
+        return off
+
     def poll(self):
-        self.off = self.reader.read()
+        self.off = self.read()
         self.compact.poll()
         if self.off.pending_ok:                     # unreadable pending.json never counts as "zero"
             n = len(self.off.items)
@@ -299,10 +326,12 @@ class OfficeWindow(Gtk.ApplicationWindow):
         comp = tuple(sorted((k, v["phase"]) for k, v in self.compact.st.items()))
         usage = json.dumps(o.usage, sort_keys=True)
         return (w, h, sf, sess, items, comp, usage, int(o.sys_cpu), o.mem_used >> 26,
-                o.status_age > 180, toast, self.private, o.bot_unread, self.theme.NAME, render.CAST)
+                o.status_age > 180, toast, self.private, json.dumps(o.pins), o.bot_unread, self.theme.NAME, render.CAST)
 
     def on_draw(self, area, cr, w, h):
         self.paint(cr, w, h, self.get_scale_factor())
+        if self.drag and self.L:
+            self.draw_drag(cr, w, h)
 
     def paint(self, cr, w, h, sf):
         """Cached static layer + this frame's animated layer. A look that raises is dropped
@@ -357,6 +386,8 @@ class OfficeWindow(Gtk.ApplicationWindow):
         return True
 
     def hit(self, x, y):
+        if self.drag:                               # nothing else reacts to the pointer meanwhile
+            return None, None
         for kind, obj, (hx, hy, hw, hh) in self.hits:
             if hx <= x < hx + hw and hy <= y < hy + hh:
                 return kind, obj
@@ -404,14 +435,121 @@ class OfficeWindow(Gtk.ApplicationWindow):
             self.area.queue_draw()
 
     # ------------------------------------------------------------ input
-    def on_press(self, gesture, n, x, y):
-        button = gesture.get_current_button()
-        if button == 3:
+    def on_right_press(self, gesture, n, x, y):
+        """A session's own menu; elsewhere the window's (always on top, ...)."""
+        kind, obj = self.hit(x, y)
+        if kind not in HOLDS or render.is_coord(obj):
             self.get_surface().show_window_menu(gesture.get_current_event())
             return
-        if button != 1:
+        at, _ = pins.spot(self.off, obj.sid) or (pins.DECK, 0)
+        menu = Gio.Menu()
+        if obj.sid in pins.owners(self.off):
+            menu.append("Unpin", "win.unpin")
+        else:
+            menu.append("Pin here", f"win.pin::{at}")
+        menu.append(*(("Pin in resting", "win.pin::rest") if at == pins.DECK else ("Pin on deck", "win.pin::deck")))
+        self.menu_sid = obj.sid
+        self.popover.set_menu_model(menu)
+        spot = Gdk.Rectangle()
+        spot.x, spot.y, spot.width, spot.height = int(x), int(y), 1, 1
+        self.popover.set_pointing_to(spot)
+        self.popover.popup()
+
+    def on_drag_begin(self, gesture, x, y):
+        self.drop_drag()
+        self.press = (x, y, *self.hit(x, y))
+
+    def on_drag_update(self, gesture, dx, dy):
+        if not self.press:
             return
-        kind, obj = self.hit(x, y)
+        x, y, kind, obj = self.press
+        if not self.drag:
+            if kind not in HOLDS or max(abs(dx), abs(dy)) <= DRAG_PX:
+                return
+            if render.is_coord(obj):
+                self.press = None
+                self.say(f"{obj.name} always sits first on deck.")
+                return
+            self.set_hover(obj.sid)
+            self.area.set_cursor_from_name("grabbing")
+        self.drag = (obj, x + dx, y + dy)
+        self.area.queue_draw()
+
+    def on_drag_end(self, gesture, dx, dy):
+        press, drag = self.press, self.drag
+        self.drop_drag()
+        if drag:
+            s, x, y = drag
+            if 0 <= x < self.area.get_width() and 0 <= y < self.area.get_height():      # outside: never mind
+                at, slot, _ = self.target(s, x, y)
+                self.pin(s, at, slot)
+        elif press and max(abs(dx), abs(dy)) <= DRAG_PX:
+            self.act(*press[2:])
+
+    def drop_drag(self):
+        if self.drag:
+            self.area.set_cursor_from_name(None)
+            self.set_hover(None)
+            self.area.queue_draw()
+        self.press = self.drag = None
+
+    def target(self, s, x, y):
+        """(part, slot, line to show) for s at the pointer, in window pixels."""
+        g = self.L.g
+        at, slot, bar = pins.target(self.theme.places(self.L), s.sid, x / g, y / g)
+        return at, slot, bar and tuple(v * g for v in bar)
+
+    def draw_drag(self, cr, w, h):
+        """The line where the dragged session would go, and its name at the pointer."""
+        s, x, y = self.drag
+        at, slot, bar = self.target(s, x, y)
+        cr.set_source_rgba(*render.rgb(render.AMBER))
+        if bar:
+            cr.set_line_width(3)
+            cr.move_to(*bar[:2])
+            cr.line_to(*bar[2:])
+            cr.stroke()
+        place = slot + 1 + (at == pins.DECK and any(render.is_coord(o) for o in self.off.sessions))
+        label = f"{s.name}  →  {'on deck' if at == pins.DECK else 'resting'}, place {place}"
+        tw, th = render.measure(cr, label, 10, True)
+        bx, by = max(4, min(x + 14, w - tw - 24)), max(4, min(y + 16, h - th - 16))
+        render.rrect(cr, bx, by, tw + 20, th + 12, 5)
+        cr.set_source_rgba(*render.rgb("#101010", 0.95))
+        cr.fill_preserve()
+        cr.set_source_rgba(*render.rgb(render.AMBER))
+        cr.set_line_width(1)
+        cr.stroke()
+        render.text(cr, label, bx + 10, by + 6, 10, "#eeeeee", True)
+
+    # ------------------------------------------------------------ pins
+    def set_pins(self, new, msg):
+        self.pins = self.off.pins = self.conf["pins"] = new
+        if not DEMO:                                # the demo's sessions are not worth remembering
+            save_conf(self.conf)
+        self.say(msg)
+
+    def pin(self, s, at, slot):
+        self.set_pins(pins.place(self.off, s, at, slot),
+                      f"{s.name} pinned {'on deck' if at == pins.DECK else 'in resting'}. A click on its pin undoes that.")
+
+    def unpin(self, sid):
+        s = next((s for s in self.off.sessions if s.sid == sid), None)
+        if s:
+            self.set_pins(pins.remove(self.off, sid), f"{s.name} unpinned.")
+
+    def pin_from_menu(self, at):
+        """Where it is, or at the top of the other part."""
+        s = next((s for s in self.off.sessions if s.sid == self.menu_sid), None)
+        now = s and pins.spot(self.off, s.sid)
+        if now:
+            self.pin(s, at, now[1] if now[0] == at else 0)
+
+    # ------------------------------------------------------------ clicks and keys
+    def act(self, kind, obj):
+        """A click."""
+        if kind == "pin":
+            self.unpin(obj.sid)
+            return
         if DEMO and kind:
             self.say("Demo office: nothing to open here.")
         elif kind == "bot":
@@ -443,11 +581,16 @@ class OfficeWindow(Gtk.ApplicationWindow):
         self.area.queue_draw()
 
     def on_motion(self, ctl, x, y):
+        if self.drag:
+            return
         kind, obj = self.hit(x, y)
         self.area.set_cursor_from_name("pointer" if kind and kind != "compact-off" else None)
-        self.set_hover("bot" if kind == "bot" else obj.sid if kind in ("session", "compact", "compact-off") else None)
+        self.set_hover("bot" if kind == "bot" else obj.sid if kind in HOLDS else None)
 
     def on_key(self, ctl, keyval, code, state):
+        if keyval == Gdk.KEY_Escape and self.drag:
+            self.drop_drag()
+            return True
         if state & Gdk.ModifierType.CONTROL_MASK and keyval in (Gdk.KEY_h, Gdk.KEY_H):
             self.set_private(not self.private)
             return True
@@ -470,7 +613,10 @@ class OfficeWindow(Gtk.ApplicationWindow):
                 x for x in (obj.doing and f"doing: {obj.doing}", obj.last_reply and f"last reply: {obj.last_reply}",
                             obj.last_ask and f"you asked: {obj.last_ask}") if x)
             tip.set_text(f"{obj.name}  ·  pid {obj.pid}{detail}\nclick: "
-                         f"{'open it in the Claude app' if obj.host else 'bring its tab to front'}{extra}")
+                         f"{'open it in the Claude app' if obj.host else 'bring its tab to front'}"
+                         f"{'' if render.is_coord(obj) else '  ·  drag: move and pin it'}{extra}")
+        elif kind == "pin":
+            tip.set_text(f"{obj.name} is pinned here. Click: unpin")
         elif kind == "bot":
             tip.set_text(f"{render.BOT_NAME.capitalize()} — a note is waiting for you. Click: open {render.BOT_APP}" if self.off.bot_unread
                          else f"{render.BOT_NAME.capitalize()} — chilling. Click: open {render.BOT_APP}")

@@ -23,7 +23,7 @@ gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
-from .. import kit, render  # noqa: E402
+from .. import kit, pins, render  # noqa: E402
 from ..model import RES_EVERY  # noqa: E402
 from ..render import rgb  # noqa: E402
 
@@ -292,6 +292,7 @@ class Layout:
     mini: int = 2                   # ... and the resting ones
     swc: int = 10                   # cells a session on deck keeps free for its critter ...
     indent: int = 6                 # ... and a resting one
+    pinned: set = field(default_factory=set)    # ids of the pinned sessions
 
     @property
     def u(self):
@@ -364,9 +365,7 @@ class Terminal:
 
     def layout(self, W, H, off, private=False):
         W, H = max(W, 100), max(H, 100)
-        pairs = kit.by_urgency(off)
-        act = [(s, m) for s, m in pairs if m in ("approval", "question", "busy")]
-        rest = [(s, m) for s, m in pairs if m in ("idle", "doze")]
+        act, rest = pins.arrange(off)
         story = {s.sid: kit.story(s, m, off.now) for s, m in act}
         counts = (len(off.items), len(act), len(rest), not private and any(st[2] for st in story.values()))
         pick = options = None
@@ -385,10 +384,11 @@ class Terminal:
         cols, rows = int(W // cw), int(H // (2 * cw))
         g = cw / CW
         L = Layout(g=g, wd=W / g, hd=H / g, cw=cw, cols=cols, rows=rows,
-                   ox=((W - cols * cw) // 2) / g, oy=((H - rows * 2 * cw) // 2) / g)
+                   ox=((W - cols * cw) // 2) / g, oy=((H - rows * 2 * cw) // 2) / g,
+                   pinned=set(pins.owners(off)))
         rc = render.reach()                                 # the cast's size: critters wear tall hats, Claudes are low
         L.px = max(1, 8 * cw // (rc["above"] + 14))         # body, the tallest hat and a hop in 4 rows
-        L.swc = math.ceil((rc["left"] + rc["busy"]) * L.px / cw) + 2    # ... and its arms, a cell on each side
+        L.swc = math.ceil((rc["left"] + max(rc["busy"], rc["mug"])) * L.px / cw) + 2    # ... and its arms, a cell on each side
         L.mini = max(1, (4 * cw + 2) // (rc["above"] + 13))             # body and hat in the two rows of an entry
         L.indent = math.ceil(((rc["left"] + rc["mug"]) * L.mini + 3) / cw) + rc["z"]    # with its mug, and its z
         self._head_slots(L)
@@ -489,6 +489,21 @@ class Terminal:
             L.meters = (b - mw, mw)
             b -= mw + 3
         L.left = (a, max(0, b - a))
+
+    @staticmethod
+    def places(L):
+        """What pins.target() needs: the sessions on deck and the resting ones, each with its
+        rectangle, and the y where the resting part begins."""
+        split = L.rest_box[0] if L.rest_box else sum(L.deck) if L.deck else L.empty_row
+        return ([(k.s, (L.x(k.c), L.y(k.r), k.w * CW, k.h * CH)) for k in L.blocks],
+                [(e.s, (L.x(e.c), L.y(e.r), e.w * CW, 2 * CH)) for e in L.rest], L.y(split))
+
+    @staticmethod
+    def _pin(cr, L, s, col, row, hits):
+        """The mark behind a pinned session's name; a click on it takes the pin off."""
+        d = max(1, round(L.cw / 5))
+        render.draw_pin(cr, L.x(col), L.y(row) + (2 * L.cw - 7 * d) // 2 * L.u, d * L.u, AMBER)
+        hits.append(("pin", s, (L.x(col - 1), L.y(row), 3 * CW, CH)))
 
     # ------------------------------------------------------------ static layer
     def draw_static(self, cr, L, off, compact=None, toast="", private=False):
@@ -660,10 +675,13 @@ class Terminal:
             k.spin = (sx, k.r) if m == "busy" else None
         else:
             sx, k.spin = tx + tw + 2, None
-        name = fit(clean(s.name), sx - 2 - tx - (2 if coord else 0))
+        pinned = s.sid in L.pinned
+        name = fit(clean(s.name), sx - 2 - tx - (2 if coord or pinned else 0))
         end = tx + T.put(cr, L.x(tx), y, name, GOLD if coord else BRIGHT, True)
         if coord:
             T.put(cr, L.x(end + 1), y, "◆", GOLD)
+        elif pinned:
+            self._pin(cr, L, s, end + 1, k.r, hits)
         main, kind, sub = kit.story(s, m, off.now)
         if private:
             main, sub = HIDDEN, ""
@@ -722,7 +740,14 @@ class Terminal:
                 px -= 6
             name, room = clean(s.name), px - 1 - nx         # its name, then for how long it has rested
             since = kit.ago(off.now - s.since) if s.since else ""   # if the name leaves room for that
-            x = nx + T.put(cr, L.x(nx), y, fit(name, room), BRIGHT if m == "idle" else "#c9ced6", True)
+            if m not in ("idle", "doze"):                   # pinned here while it works or waits
+                since = "working" if m == "busy" else f"{m} {since}".strip()
+            if s.sid in L.pinned:
+                room -= 2
+            x = nx + T.put(cr, L.x(nx), y, fit(name, room), "#c9ced6" if m == "doze" else BRIGHT, True)
+            if s.sid in L.pinned:
+                self._pin(cr, L, s, x + 1, e.r, hits)
+                x += 2
             if since and cells(name) + 3 + cells(since) <= room:
                 x += T.put(cr, L.x(x), y, " · ", FAINT)
                 T.put(cr, L.x(x), y, since, STATE[m])
@@ -781,21 +806,16 @@ class Terminal:
         s, m = k.s, k.m
         cw, u, px = L.cw, L.u, L.px
         x, y = L.x(k.c), L.y(k.r)
-        if m in ("approval", "question"):                   # waits on you: a bar at its side, breathing
-            cr.set_source_rgba(*rgb(STATE[m], 0.62 + 0.38 * math.sin(t * 3.2)))
-            cr.rectangle(x, y + u, max(2, round(cw * 0.3)) * u, (k.h * 2 * cw - 2) * u)
-            cr.fill()
+        self._waits(cr, L, m, x, y, k.h, t)
         sc, rc = px / (render.S * L.g), render.reach()
         tall = rc["above"] + 14                             # the hat, a hop, the body
         cr.save()
         cr.translate(x + (cw + rc["left"] * px) * u, y + ((k.h * 2 * cw - tall * px) // 2 + (tall - 13) * px) * u)
         cr.scale(sc, sc)
-        if m == "busy":
-            render.draw_critter(cr, 0, 0, s.name, "busy", t, plain=True, rate=2.5)
-            render.draw_typing(cr, 0, 0, s.name, t, 2.5)
-        else:
-            render.draw_critter(cr, 0, 0, s.name, "wait", t, plain=True)
+        self._who(cr, s, m, t)
         cr.restore()
+        if m == "doze":
+            T.put(cr, L.x(k.c + L.swc - 2), y + (k.h - 4) // 2 * CH, "Z" if int(t * 0.8) % 2 else "z", STATE["doze"], False, 0.8)
         if k.spin:                                          # braille spinner in front of "working"
             d = max(1, round(cw / 4))
             x0, y0 = L.x(k.spin[0]), L.y(k.spin[1])
@@ -807,6 +827,31 @@ class Terminal:
         if hovered:
             self._lit(cr, L, k.c, k.r, k.w, k.h)
 
+    @staticmethod
+    def _waits(cr, L, m, x, y, h, t):
+        """The breathing bar at the side of a session that needs an answer."""
+        if m in ("approval", "question"):
+            cr.set_source_rgba(*rgb(STATE[m], 0.62 + 0.38 * math.sin(t * 3.2)))
+            cr.rectangle(x, y + L.u, max(2, round(L.cw * 0.3)) * L.u, (h * 2 * L.cw - 2) * L.u)
+            cr.fill()
+
+    @staticmethod
+    def _who(cr, s, m, t):
+        """A session's critter in its mode, in sprite units."""
+        P = render.S
+        if m == "busy":
+            render.draw_critter(cr, 0, 0, s.name, "busy", t, plain=True, rate=2.5)
+            render.draw_typing(cr, 0, 0, s.name, t, 2.5)
+            return
+        render.draw_critter(cr, 0, 0, s.name, m if m in ("idle", "doze") else "wait", t, plain=True)
+        if m == "idle":                                     # steam: two specks rising from the mug
+            mx, my = render.mug_at()
+            for i in range(2):
+                ph = (t * 0.9 + i * 0.5) % 1
+                cr.set_source_rgba(*rgb("#d8d8d8", 0.8 * (1 - ph)))
+                cr.rectangle((mx + 1 + i) * P, (my - 2 - int(ph * 4)) * P, P, P)
+                cr.fill()
+
     def _entry_live(self, cr, L, e, t, hovered):
         """A resting session's small critter: a mug while idle, asleep after 20 minutes."""
         cw, u, mp, P, rc = L.cw, L.u, L.mini, render.S, render.reach()
@@ -815,15 +860,9 @@ class Terminal:
         cr.save()
         cr.translate(x + (1 + rc["left"] * mp) * u, y + (top + rc["above"] * mp) * u)
         cr.scale(mp / (P * L.g), mp / (P * L.g))
-        render.draw_critter(cr, 0, 0, e.s.name, "doze" if e.m == "doze" else "idle", t, plain=True)
-        if e.m == "idle":                                   # steam: two specks rising from the mug
-            mx, my = render.mug_at()
-            for i in range(2):
-                ph = (t * 0.9 + i * 0.5) % 1
-                cr.set_source_rgba(*rgb("#d8d8d8", 0.8 * (1 - ph)))
-                cr.rectangle((mx + 1 + i) * P, (my - 2 - int(ph * 4)) * P, P, P)
-                cr.fill()
+        self._who(cr, e.s, e.m, t)
         cr.restore()
+        self._waits(cr, L, e.m, x, y, 2, t)
         if e.m == "doze":
             T.put(cr, L.x(e.c + L.indent - 2), y, "Z" if int(t * 0.8) % 2 else "z", STATE["doze"], False, 0.8)
         if hovered:

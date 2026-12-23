@@ -5,7 +5,7 @@ slim cards (name, why it rests, context) so they do not fill the window."""
 import math
 from dataclasses import dataclass, field
 
-from .. import kit, render
+from .. import kit, pins, render
 from ..render import (BOARD_HEAD, BOARD_ROW, CARD_H, CARD_W, CARD_W_MAX, CYAN, DIM, FAINT, GAP, HEAD,
                       BOT_W, PAD, PANEL1, STATE_COL, TXT, rgb, rrect, text)
 
@@ -29,6 +29,8 @@ class Layout:
     gauges_w: float = 330
     bot: tuple = None
     sub_w: float = 200
+    pinned: set = field(default_factory=set)       # ids of the pinned sessions
+    split: float = 0                               # y where the resting part begins
 
 
 def _grid_h(n, cols, h, gap):
@@ -41,9 +43,7 @@ class Orbital:
 
     def layout(self, W, H, off, private=False):
         W, H = max(W, 100), max(H, 100)
-        pairs = kit.by_urgency(off)
-        active = [(s, m) for s, m in pairs if m in ("approval", "question", "busy")]
-        rest = [(s, m) for s, m in pairs if m in ("idle", "doze")]
+        active, rest = pins.arrange(off)
         nb = min(len(off.items), 4)
         board_h = BOARD_HEAD + nb * BOARD_ROW + 8 if nb else 0
         best = None
@@ -57,7 +57,7 @@ class Orbital:
                 if best is None or g > best[0] + 1e-6:
                     best = (g, ca, cr_)
         g, ca, cr_ = best
-        L = Layout(g=g, wd=W / g, hd=H / g, active=active)
+        L = Layout(g=g, wd=W / g, hd=H / g, active=active, pinned=set(pins.owners(off)))
         avail = L.wd - 2 * PAD
         y = HEAD + PAD
         if nb:
@@ -72,6 +72,7 @@ class Orbital:
             for i in range(len(active)):
                 L.cards.append((x0 + (i % ca) * (L.card_w + GAP), y + (i // ca) * (CARD_H + GAP)))
             y += _grid_h(len(active), ca, CARD_H, GAP) + GAP
+        L.split = y
         if rest:
             L.labels.append((f"RESTING · {len(rest)}", PAD + 2, y))
             y += LABEL_H
@@ -80,6 +81,11 @@ class Orbital:
                 L.rest.append((s, m, PAD + (i % cr_) * (L.rest_w + REST_GAP), y + (i // cr_) * (REST_H + REST_GAP)))
         render.header_slots(L)
         return L
+
+    @staticmethod
+    def places(L):
+        return ([(s, (x, y, L.card_w, CARD_H)) for (s, _), (x, y) in zip(L.active, L.cards)],
+                [(s, (x, y, L.rest_w, REST_H)) for s, _, x, y in L.rest], L.split)
 
     def draw_static(self, cr, L, off, compact=None, toast="", private=False):
         compact, hits = compact or {}, []
@@ -110,14 +116,18 @@ class Orbital:
         cr.stroke()
         tx, tw = x + 54, w - 54 - 10
         since = kit.ago(off.now - s.since) if s.since else ""
-        chip = ("IDLE " if m == "idle" else "ASLEEP ") + since
+        chip = {"idle": "IDLE ", "doze": "ASLEEP ", "busy": "WORKING"}.get(m, m.upper() + " ") + (since if m != "busy" else "")
         cw, _ = render.measure(cr, chip, 7.5, True, True, 0.6)
         text(cr, chip, x + w - 10 - cw, y + 9, 7.5, STATE_COL[m], True, mono=True, spacing=0.6)
         ctx_w = 74                                          # context meter sits left of the state chip
         bx = x + w - 10 - cw - 12 - ctx_w
         render.bar(cr, bx, y + 13, 40, 5, s.context, render.level(s.context, 50, 70), segs=8)
         text(cr, f"{s.context}%", bx + 45, y + 9, 7.5, TXT, mono=True)
-        text(cr, s.name, tx, y + 6, 10.5, "#d5def0", True, width=bx - tx - 10)
+        pinned = s.sid in L.pinned
+        nw, _ = text(cr, s.name, tx, y + 6, 10.5, "#d5def0", True, width=bx - tx - 10 - (17 if pinned else 0))
+        if pinned:
+            render.draw_pin(cr, tx + nw + 6, y + 8, 1.6, render.AMBER)
+            hits.append(("pin", s, (tx + nw + 2, y + 3, 17, 20)))
         main = "••••••  (hidden — Ctrl+H)" if private else kit.story(s, m, off.now)[0]
         phase, clickable = kit.compact_state(s, c)
         pcol = {"armed": render.RED, "error": render.RED, "ready": render.LIME, "wait": CYAN}.get(phase, render.MAGENTA)
@@ -162,7 +172,9 @@ class Orbital:
             cr.clip()
             cr.translate(x + 9, y + 12)
             cr.scale(0.72, 0.72)
-            render.draw_critter(cr, 6, 6, s.name, "doze" if m == "doze" else "idle", t)
+            render.draw_critter(cr, 6, 6, s.name, "wait" if m in ("approval", "question") else m, t)
+            if m == "busy":
+                render.draw_typing(cr, 6, 6, s.name, t)
             cr.restore()
             if hover is not None and hover == s.sid:
                 self._hover(cr, x, y, L.rest_w, REST_H)
