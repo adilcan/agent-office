@@ -54,6 +54,7 @@ BLOCKS = {"ghostty": (1, 2), "kitty": (0, 40), "foot": (1, 20), "VTE": (7800, 0)
 
 
 QUICK_S = 0.03                  # from a change to the next frame
+UNKNOWN = "tmux does not tell whether you are at this machine"
 TIP_S, GONE_S = 0.6, 15         # the pointer rests this long: a tooltip, for so long; it may have left the terminal
 
 HELP = """\
@@ -118,6 +119,7 @@ class Screen:
         self.fd, self.was, self.shown = os.dup(1), None, []
         self.true, self.fine = os.environ.get("COLORTERM") in ("truecolor", "24bit"), False
         self.asked = self.answers = self.lent = False
+        self.said = ""
 
     def write(self, s, wait=None):
         data = s.encode("utf-8", "replace")
@@ -157,7 +159,7 @@ class Screen:
         """Its name, where the cursor is after a 2 x 4 block (an old tmux drops those), and what every terminal
         answers, to know when to stop waiting."""
         self.write("\x1b[>q\r\U0001cd00\x1b[6n\x1b[c")
-        got = self.answer(1)
+        got = self.said = self.answer(1)
         self.answers = bool(got)
         name = (re.search(r"\x1bP>\|([^\x1b]*)", got) or ["", ""])[1]
         self.true = self.true or bool(name)
@@ -242,11 +244,12 @@ class Screen:
 # ---------------------------------------------------------------- keys and mouse
 
 TOKEN = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])"                                    # 1-4: the mouse
-                   r"|\x1b\[200~.*?\x1b\[201~|\x1b\[M...|\x1b[P\]X^_].*?(?:\x1b\\|\x07)"        # pasted; answers that come late
+                   r"|\x1b\[M...|\x1b[P\]X^_].*?(?:\x1b\\|\x07)"                           # an old mouse; answers that come late
                    r"|\x1b[\[O]([0-?]*[ -/]*[@-~])|(\x1b(?=\x1b)|\x1b[^\x1b\[OP\]X^_]|[^\x1b])", re.S)   # 5: named keys; 6: others
 NAMES = {"A": "up", "B": "down", "C": "right", "D": "left", "Z": "back", "H": "home", "F": "end", "1~": "home", "4~": "end",
          "7~": "home", "8~": "end", "5~": "pgup", "6~": "pgdn", "1;2A": "[", "1;2D": "[", "1;2B": "]", "1;2C": "]"}
 SAME = {"\t": "tab", "\r": "enter", "\n": "enter", " ": "space", "i": "space", "\x1b": "esc", "\x08": "h", "H": "h", "T": "t"}
+PASTE, PASTED = "\x1b[200~", "\x1b[201~"             # before and after pasted text
 
 
 class Input:
@@ -254,16 +257,32 @@ class Input:
 
     def __init__(self):
         self.buf, self.decode = "", codecs.getincrementaldecoder("utf-8")("replace").decode
+        self.pasting, self.late = False, ""
 
     def feed(self, data):
-        self.buf += self.decode(data)
+        new = self.decode(data)
+        self.buf += new
+        if self.late:                                       # rest() gave up on the start of this
+            self.late += new
+            if self.late.startswith(PASTE):
+                self.buf, self.late = self.late, ""
+            elif not PASTE.startswith(self.late):
+                self.late = ""
         out, at = [], 0
         while True:
+            if self.pasting:                                # nothing of it is a key, however many reads it takes
+                end = self.buf.find(PASTED, at)
+                if end < 0:
+                    at = max(at, len(self.buf) - len(PASTED) + 1)
+                    break
+                self.pasting, at = False, end + len(PASTED)
             m = TOKEN.match(self.buf, at)
             if not m:
                 break
             at = m.end()
-            if m[1]:
+            if m[0] == PASTE:
+                self.pasting = True
+            elif m[1]:
                 out.append(("mouse", int(m[1]), int(m[2]) - 1, int(m[3]) - 1, m[4] == "m"))
             elif m[5] in NAMES:
                 out.append(("key", NAMES[m[5]]))
@@ -274,9 +293,10 @@ class Input:
 
     def rest(self, waited):
         """Nothing came after it: an Esc of its own, or half of something to forget. Pasted text may take longer."""
-        if waited < (0.1 if self.buf == "\x1b" else 1) or self.buf.startswith("\x1b[200~"):
+        if self.pasting or waited < (0.1 if self.buf == "\x1b" else 1):
             return []
         buf, self.buf = self.buf, ""
+        self.late = buf
         return [("key", "esc")] if buf == "\x1b" else []
 
 
@@ -302,6 +322,11 @@ def alive(pid):
     return True
 
 
+def printable(name):
+    """Without control characters, which would reach a terminal's title, and without half an emoji, where it was cut."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", name).encode("utf-8", "replace").decode()
+
+
 def link_of(s):
     """The page of a session, for a browser anywhere."""
     url = getattr(s, "web", "") or s.url
@@ -318,6 +343,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
 
     def __init__(self, screen):
         self.screen, self.theme, self.input = screen, Look(), Input()
+        self.input.feed(screen.said.encode())               # the start of a paste may be in there
         self.dirty = self.quit = self.seek = self.details = self.help = False
         self.scroll = self.head = self.room = self.tall = 0
         self.mouse, self.moved, self.slid = None, 0.0, 0.0      # the pointer's cell; when it last moved, and an edge scrolled
@@ -328,8 +354,10 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
     def read(self):
         off = super().read()
         panes = {} if macos or DEMO else tmux.tmux_panes()
+        for i in off.items:
+            i.who = printable(i.who)                        # a session's row has its name
         for s in off.sessions:
-            s.name = s.name.encode("utf-8", "replace").decode()     # half an emoji, where a name was cut: no colour for that
+            s.name = printable(s.name)
             s.tmux = getattr(s, "tmux", ())                 # on a Mac its reader knows
             if panes and not s.host:
                 s.tmux, shown = panes.get(tmux.tty_of(s.pid), ((), []))
@@ -342,12 +370,17 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             super().poll()
         except Exception as e:                              # one odd file: the office stays as it was
             traceback.print_exc()
-            self.say(f"cannot read the sessions: {e!r}")
+            self.say("cannot read the sessions" + self.why(repr(e)))
+
+    def why(self, msg):
+        """The end of a message that says what failed: it may quote a link or another text."""
+        return "." if self.private else f": {msg}"
 
     def far(self):
-        """Over SSH: nothing may open on this machine's screen."""
+        """Over SSH, or tmux does not tell (UNKNOWN): nothing may open on this machine's screen."""
         if self.ssh is None:
-            self.ssh = tmux.over_ssh()
+            over = tmux.over_ssh()
+            self.ssh = UNKNOWN if over is None else over
         return self.ssh
 
     def redraw(self):
@@ -371,6 +404,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                     self.cache.text(x * CW, 0, hint, DIM)
                     self.hits.append(("keys", None, (x * CW, 0, len(hint) * CW, CH)))
                     break
+            self.drawn = self.off
+        self.renew_hits()
         self.room = rows - (self.tall > rows)               # the last row says what is further down
         self.head = self.L.head if self.tall > rows and rows > self.L.head + 6 else 0
         self.slide()
@@ -575,7 +610,11 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
 
     def selected(self):
         """The hit area of what is chosen; None when it is gone."""
-        return self.sel and next((h for h in self.hits if self.name_of(h) == self.sel), None)
+        return self.sel and next(iter(self.called(self.sel[0])[self.sel[1]:]), None)
+
+    def called(self, name):
+        """The hit areas of that name; rows may share an id, or have none."""
+        return [h for h in self.hits if self.name_of(h) == name]
 
     @staticmethod
     def name_of(hit):
@@ -583,7 +622,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
 
     def select(self, hit):
         if hit:
-            self.sel, self.mouse, self.seek = self.name_of(hit), None, True
+            name = self.name_of(hit)
+            self.sel, self.mouse, self.seek = (name, self.called(name).index(hit)), None, True
             self.set_hover(None)
 
     def step(self, key):
@@ -706,7 +746,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             self.open_link(link_of(s))
         else:
             self.say(f"{name} does not run in tmux" + (", or not on this machine" if s.host else "")
-                     + ": over SSH there is no way to show it here.")
+                     + (f", and {UNKNOWN}." if self.far() == UNKNOWN else ": over SSH there is no way to show it here."))
 
     def go(self, s):
         """Over SSH: the session in this terminal, or in the tmux client that shows the office."""
@@ -737,10 +777,10 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
     def open_link(self, url):
         if self.far():
             self.copy(url)
-            self.say("Links open on your own machine only. This one was sent to your clipboard"
-                     + ("." if self.private else f": {url}"))
+            self.say((f"Not opened: {UNKNOWN}. The link" if self.far() == UNKNOWN else
+                      "Links open on your own machine only. This one") + " was sent to your clipboard" + self.why(url))
         elif not re.match(r"[A-Za-z][\w+.-]*:", url):
-            self.say(f"Not a link: {url}")
+            self.say("Not a link" + self.why(url))
         elif macos:
             self.open(url)
         else:
@@ -757,7 +797,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
 
     def open_bot(self):
         if self.far():
-            self.say(f"{render.BOT_APP} opens on your own machine only, not over SSH.")
+            self.say(f"{render.BOT_APP} not opened: {UNKNOWN}." if self.far() == UNKNOWN else
+                     f"{render.BOT_APP} opens on your own machine only, not over SSH.")
         elif macos:
             super().open_bot()
         else:                                               # in a scope of its own, not in this terminal's
@@ -774,7 +815,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                 except OSError as e:
                     msg = str(e)
             if msg:
-                self.say(f"Nothing opened: {msg[:200]}")
+                self.say("Nothing opened" + self.why(msg[:200]))
         threading.Thread(target=run, daemon=True).start()
 
     def copy(self, text):
@@ -795,7 +836,11 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         self.screen.write(f"\x1b]52;c;{base64.b64encode(text.encode()).decode()}\x07")
 
     def handoff(self, s):
-        super().handoff(s)
+        if self.far() and not s.tmux:                       # nowhere to go, and its link must not take the clipboard
+            self.copy("/compact")
+            self.compact.finish(s.sid, ".done")
+        else:
+            super().handoff(s)
         if not self.copied:
             self.say(f"{s.name}: /compact sent to your terminal's clipboard. If pasting it does nothing, type it.")
 
@@ -806,6 +851,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         if kind == "item" and self.private:
             return terminal.HIDDEN
         text = super().tip(kind, obj)
+        if self.private and text:
+            text = re.sub("(?s)(Compact failed): .*", r"\1", text)
         if kind == "bot" and self.far():
             text = text.partition(" Click:")[0]
         if kind == "session" and obj.clients and not macos:
@@ -837,12 +884,13 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                 drawn = now
                 self.frame()
                 due = now + FRAME_MS / 1000
-            if self.input.buf == "\x1b":                   # the Esc key, or the start of another one
+            if self.input.buf == "\x1b" and not self.input.pasting:     # the Esc key, or the start of another one
                 due = min(due, came + 0.1)
             ready = select.select([0, wake], [], [], max(0, due - time.monotonic()))[0]
             if wake in ready:
                 os.read(wake, 1024)
-                self.dirty = True                           # another size, most likely
+                self.dirty = True                           # another size, most likely; or we were away, and back
+                self.screen.shown = []                      # in the middle of a frame
             events = []
             if 0 in ready:
                 data = os.read(0, 4096)
@@ -875,6 +923,9 @@ def main():
         screen.leave()
         signal.signal(signal.SIGTSTP, signal.SIG_DFL)
         os.kill(os.getpid(), signal.SIGTSTP)
+        time.sleep(0.1)                                     # here it stops, if there is a shell to bring it back
+        if screen.was is None:
+            resume(n, _)
 
     def resume(n, _):                                       # after Ctrl+Z, or when something else had stopped it
         signal.signal(signal.SIGTSTP, suspend)

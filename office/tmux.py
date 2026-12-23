@@ -57,17 +57,19 @@ def client(env=os.environ):
 
 
 def over_ssh():
-    """Whether the terminal in front of the user is another machine's. Inside tmux our own SSH_CONNECTION is
-    only as fresh as the pane: whoever is attached now has the right one."""
+    """Whether the terminal in front of the user is another machine's; None: tmux does not tell. Inside tmux our
+    own SSH_CONNECTION is only as fresh as the pane: whoever is attached now has the right one."""
     env = os.environ
     try:
         for _ in range(4):                      # tmux in tmux
             if not env.get("TMUX"):
-                break
+                return bool(env.get("SSH_CONNECTION"))
             env = _environ(client(env)[0])
+            if "TERM" not in env:               # every client has it: another user's, that ps does not show us
+                break
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
         pass
-    return bool(env.get("SSH_CONNECTION"))
+    return None
 
 
 def _environ(pid):
