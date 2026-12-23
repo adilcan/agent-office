@@ -11,6 +11,8 @@ that need your attention.
 | --- | --- |
 | ![Orbital Lab](docs/orbital.png) | ![Critters](docs/critters.png) |
 
+It also runs in a terminal, over SSH too: see [Terminal](#terminal).
+
 All screenshots show the built-in demo office (`--demo`), not real sessions.
 
 ## What it does
@@ -43,6 +45,7 @@ On Linux it needs Python 3 and GTK 4 with PyGObject (`python3-gi`, `gir1.2-gtk-4
 
 ```sh
 python3 app.py --demo                      # a made-up office, reads nothing
+python3 tui.py --demo                      # the same in a terminal, needs only Python
 python3 mock.py out.png --demo             # the same office rendered to a PNG
 python3 mock.py out.png --demo --theme orbital --cast critters
 ```
@@ -52,7 +55,7 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
 drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
 `tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo.
-`office/desk.py` and `office/macos.py` hold what the windows and `tui.py` share.
+`office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share.
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
 `~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was
@@ -168,7 +171,8 @@ What to know:
   With `--host`, those short texts are stored on the Linux machine.
 - A small monitor behind a name: its tmux session is open in a terminal; the tooltip says in how many. All of them
   show the same window of it, by default in the size of the one used last.
-- Only the tmux server that a plain `tmux` command talks to is looked at. A session that iTerm2 shows through its
+- Only the tmux server that a plain `tmux` command talks to is looked at, and the one the office itself was
+  started in, if any. A session that iTerm2 shows through its
   own tmux mode (`tmux -CC`) is left to iTerm2.
 - The compact button does nothing here. Sessions in the Claude app show no context %.
 - With `--host`, usage, CPU and RAM in the header are the Linux machine's. Without it they are the Mac's, and
@@ -177,6 +181,52 @@ What to know:
 - Log and snapshot (`kill -USR1`) are in `~/Library/Caches/agent-office/`.
 
 Tested on macOS 26.6 (Apple silicon) with Homebrew's GTK 4.24; about 10 % of one core and 120 MB while visible.
+
+## Terminal
+
+`tui.py` is the same office drawn with characters, on Linux and macOS. It needs Python 3.9 or later and nothing
+else, no GTK (only the click that raises a Ptyxis tab uses `python3-gi`). The sessions come from where the
+window has them: on Linux from the status writer, on a Mac it finds them by itself, with
+`AGENT_OFFICE_HOST=mybox` also those of your Linux machine.
+
+```sh
+python3 tui.py                             # or --demo
+ssh -t mybox python3 agent-office/tui.py   # the office of another machine
+```
+
+The mouse works as in the window: click, drag to pin, right-click for a menu, hold still for the details. The
+menu beside the sessions has the characters, private mode, "Unpin all sessions" and "Quit". By keyboard:
+
+| Key | Action |
+| --- | --- |
+| arrows, Tab | choose a session, an inbox row or the bot |
+| Enter, Space | open it, show its details |
+| `p`, `[` `]` | pin or unpin it, move it one place |
+| `c`, `m`, `o` | its compact button, its menu, the office's menu |
+| `t`, `h` or Ctrl+H, `U` | other characters, private mode, unpin all |
+| PgUp, PgDn, Home, End, wheel | scroll, when not all sessions fit |
+| `?`, Esc, `q` or Ctrl+C | these keys, close or cancel, quit |
+
+A click opens what the window would open on that machine. Over SSH nothing opens there:
+
+| Session | Click over SSH |
+| --- | --- |
+| in tmux | attaches to it in this terminal; detach and the office is back |
+| in tmux, with the office in tmux too | switches your tmux to it; `prefix L` goes back, or a detach when it is on another tmux server |
+| not in tmux | says so, or gives you its Remote Control link |
+
+Links go to your clipboard and into a message; the bot only gives a message.
+
+What to know:
+
+- Only the Terminal look. Settings and pins are the window's (`settings.json`); with both open, a change in one
+  shows in the other after a restart, and the last one saved wins.
+- Ghostty, kitty, foot and VTE terminals (Ptyxis, GNOME Terminal) get finer characters, any other coarser ones.
+- `/compact` and links reach the clipboard over SSH through the terminal (OSC 52); some terminals refuse that.
+- On a Mac the sessions of `AGENT_OFFICE_HOST` are only shown; sending the Mac's there is left to `mac.py`. The
+  log is `~/Library/Caches/agent-office/tui.log`.
+
+Tested in Ghostty 1.4, in tmux and over SSH to Debian 12; under 2 % of one core and about 30 MB.
 
 ## Notes
 

@@ -1,6 +1,7 @@
-"""Which tmux pane a session runs in."""
+"""Which tmux pane a session runs in, and from where the tmux of this process is looked at."""
 import collections
 import os
+import re
 import shutil
 import subprocess
 
@@ -8,15 +9,21 @@ TMUX = shutil.which("tmux", path=os.environ.get("PATH", "") + ":/opt/homebrew/bi
 
 
 def tmux_panes():
-    """tty -> ((socket, pane), [is it iTerm2's own tmux mode, for each terminal attached]), from tmux."""
+    """tty -> ((socket, pane), [is it iTerm2's own tmux mode, for each terminal attached]), from the server that a
+    plain tmux talks to; run inside another one, from that too."""
     if not TMUX:
         return {}
+    plain = {k: v for k, v in os.environ.items() if k != "TMUX"}
+    return {**_panes(plain), **(_panes(os.environ) if len(plain) < len(os.environ) else {})}
+
+
+def _panes(env):
     shown, found = collections.defaultdict(list), {}
-    try:                                         # -u: else a tmux without a locale garbles the socket's path
+    try:                    # -u: else a tmux without a locale garbles the socket's path; no stdin: it would want to know TERM
         out = subprocess.run([TMUX, "-u", "list-clients", "-F", "client #{session_id} #{client_control_mode}", ";",
                               "list-panes", "-a", "-F",  # a dead pane's tty may belong to another terminal by now
                               "pane #{session_id} #{?pane_dead,,#{pane_tty}} #{pane_id} #{socket_path}"],
-                             capture_output=True, text=True, timeout=2).stdout
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, env=env).stdout
         for line in out.splitlines():
             kind, sess, rest = line.split(" ", 2)
             if kind == "client":
@@ -27,3 +34,45 @@ def tmux_panes():
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     return {tty: (at, [c for sess in ids for c in shown[sess]]) for tty, (at, ids) in found.items()}
+
+
+def tty_of(pid):
+    """The terminal of a process on Linux."""
+    for fd in (0, 1, 2):
+        try:
+            tty = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if tty.startswith("/dev/pts/"):
+            return tty
+    return None
+
+
+def client(env=os.environ):
+    """(process, name, socket) of the terminal that shows the tmux of env, of several the one used last."""
+    out = subprocess.run([TMUX, "-u", "display-message", "-p", "#{client_pid} #{client_name} #{socket_path}"],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, env=env).stdout
+    pid, name, sock = out.rstrip("\n").split(" ", 2)
+    return int(pid), name, sock
+
+
+def over_ssh():
+    """Whether the terminal in front of the user is another machine's. Inside tmux our own SSH_CONNECTION is
+    only as fresh as the pane: whoever is attached now has the right one."""
+    env = os.environ
+    try:
+        for _ in range(4):                      # tmux in tmux
+            if not env.get("TMUX"):
+                break
+            env = _environ(client(env)[0])
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+        pass
+    return bool(env.get("SSH_CONNECTION"))
+
+
+def _environ(pid):
+    if os.path.isdir("/proc/self"):
+        with open(f"/proc/{pid}/environ", encoding="utf-8", errors="replace") as f:
+            return dict(v.split("=", 1) for v in f.read().split("\0") if "=" in v)
+    out = subprocess.run(["/bin/ps", "-Eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout
+    return dict(re.findall(r" (\w+)=(.*?)(?= \w+=|$)", out.rstrip("\n")))

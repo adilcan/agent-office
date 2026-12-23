@@ -56,7 +56,7 @@ class Session:
     host: str = ""             # set: it runs on that other machine
     url: str = ""              # its Remote Control page
     # not annotated on purpose: no dataclass field, so asdict() keeps it from an older checkout elsewhere
-    clients = 0                # terminals attached to its tmux session (mac.py)
+    clients = 0                # terminals attached to its tmux session (mac.py, tui.py)
 
 
 @dataclass

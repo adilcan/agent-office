@@ -200,6 +200,20 @@ class Canvas:
         for i, j, col in _sampled(tuple(rows), tuple(sorted(pal.items())), size, x - bx * SW, y - by * SH):
             self._block(bx + i, by + j, col, 1)
 
+    def box(self, c, r, w, h, color):
+        """An empty box over what is there, with a border in that colour and nothing shining through."""
+        col, back = _rgb(render.rgb(color)), _rgb(render.rgb("#101010"))
+        for y in range(max(0, r), min(self.rows, r + h)):
+            row = self.cells[y]
+            if 0 < c < self.cols and not row[c][0]:         # it cuts a wide character in two
+                row[c - 1] = (" ", *row[c - 1][1:])
+            if c + w < self.cols and not row[c + w][0]:
+                row[c + w] = (" ", *row[c + w][1:])
+            line = "╭─╮" if y == r else "╰─╯" if y == r + h - 1 else "│ │"
+            for x in range(max(0, c), min(self.cols, c + w)):
+                self.px.pop((y, x), None)
+                row[x] = line[(x > c) + (x == c + w - 1)], col, back, False
+
     # ------------------------------------------------------------ into the cells
     def _put(self, r, c, ch, col, bold=False, alpha=1.0):
         if 0 <= r < self.rows and 0 <= c < self.cols:
