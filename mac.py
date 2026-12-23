@@ -413,6 +413,14 @@ class Window(app.OfficeWindow):
             self.say(f"{HOST}: {self.reader.remote.error}")
         return True
 
+    def on_drag_begin(self, gesture, x, y):
+        """Control + click is a right click on a Mac; GTK reports it as a left one."""
+        if gesture.get_current_event_state() & app.Gdk.ModifierType.CONTROL_MASK:
+            self.drop_drag()
+            self.on_right_press(gesture, 1, x, y)
+        else:
+            super().on_drag_begin(gesture, x, y)
+
     def open(self, *argv):
         subprocess.Popen(["/usr/bin/open", *argv])
 
