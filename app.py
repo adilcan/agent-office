@@ -470,7 +470,7 @@ class OfficeWindow(Gtk.ApplicationWindow):
                 x for x in (obj.doing and f"doing: {obj.doing}", obj.last_reply and f"last reply: {obj.last_reply}",
                             obj.last_ask and f"you asked: {obj.last_ask}") if x)
             tip.set_text(f"{obj.name}  ·  pid {obj.pid}{detail}\nclick: "
-                         f"{'open its Remote Control page' if obj.host else 'bring its tab to front'}{extra}")
+                         f"{'open it in the Claude app' if obj.host else 'bring its tab to front'}{extra}")
         elif kind == "bot":
             tip.set_text(f"{render.BOT_NAME.capitalize()} — a note is waiting for you. Click: open {render.BOT_APP}" if self.off.bot_unread
                          else f"{render.BOT_NAME.capitalize()} — chilling. Click: open {render.BOT_APP}")
@@ -512,19 +512,19 @@ class OfficeWindow(Gtk.ApplicationWindow):
         return True
 
     # ------------------------------------------------------------ actions
-    def activation_token(self):
+    def activation_token(self, info=None):
         try:
             ctx = self.get_display().get_app_launch_context()
-            info = desktop_app("org.gnome.Ptyxis.desktop")
+            info = info or desktop_app("org.gnome.Ptyxis.desktop")
             return ctx.get_startup_notify_id(info, []) or ""
         except Exception:
             return ""
 
     def focus(self, pid, name, state):
         s = next((s for s in self.off.sessions if s.host and s.pid == pid and s.name == name), None)
-        if s:                                              # on another machine: its Remote Control page
+        if s:                                              # on another machine: over Remote Control
             if s.url:
-                Gtk.UriLauncher.new(s.url).launch(self, None, None, None)
+                self.open_remote(s.url)
             else:
                 self.say(f"{name}: Remote Control is off in this session.")
             return
@@ -534,6 +534,33 @@ class OfficeWindow(Gtk.ApplicationWindow):
             Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE).wait_async(None, None, None)
         except GLib.Error as e:
             self.say(f"focus failed: {e.message}")
+
+    def launch_app(self, info, *args):
+        """Start a desktop app in a systemd scope of its own: as a plain child of this window it would
+        live under the window's memory cap and be stopped with it."""
+        ctx = self.get_display().get_app_launch_context()
+        run = GLib.find_program_in_path("systemd-run")
+        if not run:
+            info.launch_uris(list(args), ctx)
+            return
+        argv = [a for a in GLib.shell_parse_argv(info.get_commandline())[1] if not (len(a) == 2 and a[0] == "%")]
+        sp = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+        token = self.activation_token(info)
+        if token:
+            sp.setenv("XDG_ACTIVATION_TOKEN", token, True)
+            sp.setenv("DESKTOP_STARTUP_ID", token, True)
+        sp.spawnv([run, "--user", "--scope", "--collect", "--quiet", "--", *argv, *args]).wait_async(None, None, None)
+
+    def open_remote(self, url):
+        """A session of another machine: in the Claude app, or its web page when the app is missing."""
+        web, info = "https://claude.ai/code/", desktop_app("com.anthropic.Claude.desktop")
+        if info and url.startswith(web + "session_"):
+            try:
+                self.launch_app(info, "claude://code/" + url[len(web):])
+                return
+            except GLib.Error as e:
+                print(f"claude app: {e.message}", flush=True)
+        Gtk.UriLauncher.new(url).launch(self, None, None, None)
 
     def open_bot(self):
         """the bot lives in the ChatGPT app (or AGENT_OFFICE_BOT_APP): launching it again raises the running window
@@ -548,7 +575,7 @@ class OfficeWindow(Gtk.ApplicationWindow):
             self.say(f"{render.BOT_APP} app not found ({name})")
             return
         try:
-            info.launch([], self.get_display().get_app_launch_context())
+            self.launch_app(info)
         except GLib.Error as e:
             self.say(f"{render.BOT_APP}: {e.message}")
 

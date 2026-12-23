@@ -152,7 +152,7 @@ repo and its status writer; `--remote-dir` says where the repo is there (default
 
 With `--host` the Mac's sessions travel the other way too, over the same ssh connection, into
 `remote/mac.json` in the state directory there. The Linux office then draws them as `mac · name` (click: the
-Remote Control page), and `claude-watch` reports them to the coordinator. This works while the Mac's window runs,
+session in Claude Desktop for Linux, or its Remote Control page when that is not installed), and `claude-watch` reports them to the coordinator. This works while the Mac's window runs,
 minimized included.
 
 What to know:
