@@ -252,14 +252,13 @@ class Canvas:
 
     def _cell(self, r, c):
         if 0 <= r < self.rows and 0 <= c < self.cols:
-            ch, col, back, bold = self.cells[r][c]
+            px = self.px.pop((r, c), None)
             if self.a >= 1:
-                self.px.pop((r, c), None)
                 self.cells[r][c] = " ", self.col, self.col, False
                 return
+            # the blocks become a character first: a lighter band must not change its shape
+            ch, col, back, bold = (*blocks(tuple(px), self.fine), False) if px else self.cells[r][c]
             self.cells[r][c] = ch, _blend(col, self.col, self.a), _blend(back, self.col, self.a), bold
-            if (r, c) in self.px:
-                self.px[r, c] = [_blend(p, self.col, self.a) for p in self.px[r, c]]
 
     def _dot(self, x, y):
         r, c, bx, by = int(y // CH), int(x // CW), int(x // SW), int(y // SH)

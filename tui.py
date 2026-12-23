@@ -86,6 +86,13 @@ class Look(terminal.Terminal):
     def _bot_scale(L, sc):
         return cells.SW / 1.5 / 2.4     # three of his pixels to two blocks: larger does not fit
 
+    @staticmethod
+    def _lit(cr, L, c, r, w, h):
+        # whole cells: a letter that is half in the band would become a block
+        cr.set_source_rgba(1, 1, 1, 0.06)
+        cr.rectangle(L.x(c - 1), L.y(r), (w + 2) * CW, h * CH)
+        cr.fill()
+
 
 # ---------------------------------------------------------------- the terminal
 
