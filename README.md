@@ -212,7 +212,7 @@ A click opens what the window would open on that machine. Over SSH nothing opens
 | Session | Click over SSH |
 | --- | --- |
 | in tmux | attaches to it in this terminal; detach and the office is back |
-| in tmux, with the office in tmux too | switches your tmux to it; `prefix L` goes back, or a detach when it is on another tmux server |
+| in tmux, with the office in tmux too | switches your tmux to it; `prefix L` goes back (`prefix l` from another window of the same tmux session), or a detach when it is on another tmux server |
 | not in tmux | says so, or gives you its Remote Control link |
 
 Links go to your clipboard and into a message; the bot only gives a message.
