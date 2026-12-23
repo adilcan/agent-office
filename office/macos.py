@@ -190,10 +190,10 @@ class Local(threading.Thread):
             used = sum(max(0.0, t - old[0].get(p, 0.0)) for p, t in secs.items())
             self.sys_cpu = min(100.0, used / (mono - old[1]) / (os.cpu_count() or 1) * 100)
             self.cpu_hist.append(self.sys_cpu)
-        out = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=10).stdout
-        free = sum(int(n) for n in re.findall(r"Pages (?:free|inactive|speculative):\s+(\d+)", out)) * model.PAGE
+        # memory pressure, as `memory_pressure -Q` has it: a Mac fills its memory with what it can drop or compress
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True, timeout=10).stdout
         total = os.sysconf("SC_PHYS_PAGES") * model.PAGE
-        self.mem = (total, total - free)
+        self.mem = (total, total * (100 - int(out or 0)) // 100)
 
     def texts(self, path, status):
         """Turn times and activity fields; the transcript is parsed again only after it changed."""

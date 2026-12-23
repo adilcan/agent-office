@@ -177,6 +177,7 @@ What to know:
 - The compact button does nothing here. Sessions in the Claude app show no context %.
 - With `--host`, usage, CPU and RAM in the header are the Linux machine's. Without it they are the Mac's, and
   usage needs `~/.local/state/claude-supervisor/usage.json` from claude-hud (`externalUsageWritePath`).
+- RAM in the header is the Mac's memory pressure (what `memory_pressure -Q` leaves of 100 %), not all memory in use.
 - The `claude://` links and the app's session files are not a documented interface; an update may change them.
 - Log and snapshot (`kill -USR1`) are in `~/Library/Caches/agent-office/`.
 
