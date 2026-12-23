@@ -329,8 +329,10 @@ class Desk:
         self.say(msg)
 
     def pin(self, s, at, slot):
-        self.set_pins(pins.place(self.off, s, at, slot),
-                      f"{s.name} pinned {'on deck' if at == pins.DECK else 'in resting'}. A click on its pin undoes that.")
+        s = self.current(s)
+        if s:
+            self.set_pins(pins.place(self.off, s, at, slot),
+                          f"{s.name} pinned {'on deck' if at == pins.DECK else 'in resting'}. A click on its pin undoes that.")
 
     def unpin(self, sid):
         s = next((s for s in self.off.sessions if s.sid == sid), None)
@@ -348,11 +350,25 @@ class Desk:
             self.pin(s, at, now[1] if now[0] == at else 0)
 
     # ------------------------------------------------------------ clicks
+    def current(self, s):
+        """The session as the last poll has it: the button may have been down since an earlier one. None, with a
+        message, when it has ended. Of two processes with the same sid (resumed twice) the same one, if it is there."""
+        def same(o):
+            return (o.host, o.pid) == (s.host, s.pid)
+        found = [o for o in self.off.sessions if o.sid == s.sid and (s.sid or same(o))]
+        if not found:
+            self.say(f"{s.name} has ended.")
+        return max(found, key=same, default=None)
+
     def act(self, kind, obj):
         """A click."""
         if kind == "pin":
             self.unpin(obj.sid)
             return
+        if kind in ("session", "compact"):
+            obj = self.current(obj)
+            if not obj:
+                return
         if DEMO and kind:
             self.say("Demo office: nothing to open here.")
         elif kind == "bot":
@@ -378,7 +394,9 @@ class Desk:
             if obj.link:
                 self.open_link(obj.link)
             elif obj.session:
-                self.focus(obj.session)
+                s = self.current(obj.session)
+                if s:
+                    self.focus(s)
         self.redraw()
 
     def focus(self, s):
