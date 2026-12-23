@@ -201,7 +201,7 @@ menu beside the sessions has the characters, private mode, "Unpin all sessions" 
 | --- | --- |
 | arrows, Tab | choose a session, an inbox row or the bot |
 | Enter, Space | open it, show its details |
-| `p`, `[` `]` | pin or unpin it, move it one place |
+| `p`, `-` `+` | pin or unpin it, move it one place |
 | `c`, `m`, `o` | its compact button, its menu, the office's menu |
 | `t`, `h` or Ctrl+H, `U` | other characters, private mode, unpin all |
 | PgUp, PgDn, Home, End, wheel | scroll, when not all sessions fit |

@@ -50,9 +50,8 @@ threading.Thread(target=take, daemon=True).start()
 r = Reader()
 while True:
     d = dataclasses.asdict(r.read())
-    away = {(s["pid"], s["name"]) for s in d["sessions"] if s["host"]}
+    del d["items"][:sum(s["state"] == "waiting" for s in d["sessions"])]    # Reader.read() on the Mac makes those
     d["sessions"] = [s for s in d["sessions"] if not s["host"]]
-    d["items"] = [i for i in d["items"] if (i["session_pid"], i["who"]) not in away]
     d["cpu_hist"] = [round(x, 1) for x in d["cpu_hist"]]
     ids = {}
     for p in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
@@ -309,15 +308,12 @@ class Reader:
                     s.host, s.app = HOST, ""
                     s.url = APP + bridge[s.sid] if bridge.get(s.sid) else ""
                     off.sessions.append(s)
-                off.items = [model.Item(**i) for i in items]
+                off.items = model.waiting(off.sessions) + [model.Item(**i) for i in items]
             else:
                 off.pending_ok = False
-        for s in self.local.rows:
-            off.sessions.append(s)
-            if s.state == "waiting":
-                off.items.append(model.Item(id=f"session-mac-{s.pid}", kind="session", who=s.name,
-                                            what="needs approval" if s.why == "approval" else "asked you a question",
-                                            since=str(s.since), session_pid=s.pid))
+        rows = self.local.rows
+        off.sessions += rows
+        off.items += model.waiting(rows)
         return off
 
 
@@ -389,15 +385,12 @@ class Clicks(Desk):
     def open(self, *argv):
         subprocess.Popen(["/usr/bin/open", *argv])
 
-    def focus(self, pid, name, state):
-        s = next((s for s in self.off.sessions if s.pid == pid and s.name == name), None)
-        if s is None:
-            return
+    def focus(self, s):
         if s.host:
             if s.url:
                 self.open(s.url)
             else:
-                self.say(f"{name}: Remote Control is off in this session.")
+                self.say(f"{s.name}: Remote Control is off in this session.")
         elif s.app:
             self.open(f"{APP}continue?session={s.app}")
         elif self.attaches(s):

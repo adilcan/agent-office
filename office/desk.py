@@ -362,7 +362,7 @@ class Desk:
             if c and c["phase"] == "ready":
                 self.handoff(obj)
             else:
-                self.focus(obj.pid, obj.name, obj.state)
+                self.focus(obj)
         elif kind == "compact":
             if self.compact.click(obj) == "handoff":
                 self.handoff(obj)
@@ -377,22 +377,18 @@ class Desk:
         elif kind == "item":
             if obj.link:
                 self.open_link(obj.link)
-            elif obj.session_pid:
-                s = next((s for s in self.off.sessions    # the name too: another machine may have the same pid
-                          if s.pid == obj.session_pid and s.name == obj.who), None)
-                if s:
-                    self.focus(s.pid, s.name, s.state)
+            elif obj.session:
+                self.focus(obj.session)
         self.redraw()
 
-    def focus(self, pid, name, state):
-        s = next((s for s in self.off.sessions if s.host and s.pid == pid and s.name == name), None)
-        if s:                                              # on another machine: over Remote Control
+    def focus(self, s):
+        if s.host:                                          # on another machine: over Remote Control
             if s.url:
                 self.open_remote(s.url)
             else:
-                self.say(f"{name}: Remote Control is off in this session.")
+                self.say(f"{s.name}: Remote Control is off in this session.")
             return
-        self.spawn(["/usr/bin/python3", "-I", os.path.join(HERE, "focus.py"), str(pid), name, state,
+        self.spawn(["/usr/bin/python3", "-I", os.path.join(HERE, "focus.py"), str(s.pid), s.name, s.state,
                     self.activation_token()])
 
     def activation_token(self, info=None):
@@ -400,7 +396,7 @@ class Desk:
 
     def handoff(self, s):
         self.copy("/compact")
-        self.focus(s.pid, s.name, s.state)
+        self.focus(s)
         self.compact.finish(s.sid, ".done")
         self.say(f"{s.name}: /compact copied — Ctrl+Shift+V, then Enter")
 
@@ -428,7 +424,7 @@ class Desk:
             return ("Compact: the coordinator first saves this session's open work to memory, then you get\n"
                     "its tab with /compact on the clipboard (Ctrl+Shift+V, Enter). Idle sessions only.")
         if kind == "item":
-            tail = obj.link or ("click: go to the session" if obj.session_pid else "")
+            tail = obj.link or ("click: go to the session" if obj.session else "")
             return f"{obj.who}: {obj.what}\n{tail}".strip()
         return None
 

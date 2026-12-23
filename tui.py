@@ -63,7 +63,7 @@ Enter           open it, like a click
 Space           its details
 c               its compact control
 p               pin it where it is, or unpin it
-[  ]            move it one place and pin it there
+-  +            move it one place and pin it there
 m               its menu
 o               the office's menu
 t               the other characters
@@ -247,9 +247,9 @@ TOKEN = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])"                            
                    r"|\x1b\[M...|\x1b[P\]X^_].*?(?:\x1b\\|\x07)"                           # an old mouse; answers that come late
                    r"|\x1b[\[O]([0-?]*[ -/]*[@-~])|(\x1b(?=\x1b)|\x1b[^\x1b\[OP\]X^_]|[^\x1b])", re.S)   # 5: named keys; 6: others
 NAMES = {"A": "up", "B": "down", "C": "right", "D": "left", "Z": "back", "H": "home", "F": "end", "1~": "home", "4~": "end",
-         "7~": "home", "8~": "end", "5~": "pgup", "6~": "pgdn", "1;2A": "[", "1;2D": "[", "1;2B": "]", "1;2C": "]"}
+         "7~": "home", "8~": "end", "5~": "pgup", "6~": "pgdn", "1;2A": "-", "1;2D": "-", "1;2B": "+", "1;2C": "+"}
 SAME = {"\t": "tab", "\r": "enter", "\n": "enter", " ": "space", "i": "space", "\x1b": "esc", "\x08": "h", "H": "h", "T": "t"}
-PASTE, PASTED = "\x1b[200~", "\x1b[201~"             # before and after pasted text
+PASTE, PASTED = "\x1b[200~", "\x1b[201~"             # around pasted text; [ 2 0 1 ~ are no keys, a piece may come late
 
 
 class Input:
@@ -685,7 +685,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             self.unpin_all()
         elif key == "o":
             self.open_menu(None, 2, 1)
-        elif key in ("enter", "space", "m", "p", "c", "[", "]"):
+        elif key in ("enter", "space", "m", "p", "c", "-", "+"):
             self.with_selected(key)
         self.redraw()
 
@@ -719,7 +719,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                     self.pin(s, at, slot)
                 return
             deck = sum(not render.is_coord(k.s) for k in self.L.blocks)
-            slot += 1 if key == "]" else -1
+            slot += 1 if key == "+" else -1
             if at == pins.REST and slot < 0:
                 at, slot = pins.DECK, deck
             elif at == pins.DECK and slot >= deck:
@@ -734,18 +734,17 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         else:
             super().act(kind, obj)
 
-    def focus(self, pid, name, state):
-        s = next((s for s in self.off.sessions if s.pid == pid and s.name == name), None)
-        if not s or pid > 0 and not s.host and not alive(pid):
-            self.say(f"{name} has ended.")
+    def focus(self, s):
+        if s.pid > 0 and not s.host and not alive(s.pid):
+            self.say(f"{s.name} has ended.")
         elif not self.far():
-            super().focus(pid, name, state)
+            super().focus(s)
         elif s.tmux:
             self.going = s                                  # once this click is dealt with
         elif link_of(s):
             self.open_link(link_of(s))
         else:
-            self.say(f"{name} does not run in tmux" + (", or not on this machine" if s.host else "")
+            self.say(f"{s.name} does not run in tmux" + (", or not on this machine" if s.host else "")
                      + (f", and {UNKNOWN}." if self.far() == UNKNOWN else ": over SSH there is no way to show it here."))
 
     def go(self, s):
