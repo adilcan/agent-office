@@ -312,8 +312,9 @@ class Desk:
 
     # ------------------------------------------------------------ pins
     def set_pins(self, new, msg):
-        self.pins = self.off.pins = self.conf["pins"] = new
+        self.pins = self.off.pins = new
         if not DEMO:                                # the demo's sessions are not worth remembering
+            self.conf["pins"] = new
             save_conf(self.conf)
         self.say(msg)
 
@@ -325,6 +326,9 @@ class Desk:
         s = next((s for s in self.off.sessions if s.sid == sid), None)
         if s:
             self.set_pins(pins.remove(self.off, sid), f"{s.name} unpinned.")
+
+    def unpin_all(self):
+        self.set_pins([], "All sessions unpinned.")
 
     def pin_from_menu(self, at):
         """Where it is, or at the top of the other part."""

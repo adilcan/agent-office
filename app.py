@@ -85,7 +85,7 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             casts.append(label, f"win.cast::{name}")
         places = Gio.Menu()
         places.append("Unpin all sessions", "win.unpin-all")
-        for name, kind, call in (("unpin-all", None, lambda v: self.set_pins([], "All sessions unpinned.")),
+        for name, kind, call in (("unpin-all", None, lambda v: self.unpin_all()),
                                  ("unpin", None, lambda v: self.unpin(self.menu_sid)),
                                  ("pin", GLib.VariantType.new("s"), lambda v: self.pin_from_menu(v.get_string()))):
             act = Gio.SimpleAction.new(name, kind)
