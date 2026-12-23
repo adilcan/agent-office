@@ -10,8 +10,8 @@ TMUX = shutil.which("tmux", path=os.environ.get("PATH", "") + ":/opt/homebrew/bi
 
 
 def tmux_panes():
-    """tty -> ((socket, pane), [is it iTerm2's own tmux mode, for each terminal attached]), from the server that a
-    plain tmux talks to; run inside another one, from that too."""
+    """tty -> ((socket, pane, session), [is it iTerm2's own tmux mode, for each terminal attached]), from the server
+    that a plain tmux talks to; run inside another one, from that too."""
     if not TMUX:
         return {}
     plain = {k: v for k, v in os.environ.items() if k != "TMUX"}
@@ -33,7 +33,7 @@ def _panes(env):
                     shown[sess].append(mode == "1")
             else:
                 tty, pane, sock = rest.split(" ", 2)
-                found.setdefault(tty, ((sock, pane), set()))[1].add(sess)    # grouped sessions share their panes
+                found.setdefault(tty, ((sock, pane, sess), set()))[1].add(sess)    # grouped sessions share their panes
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     return {tty: (at, [c for sess in ids for c in shown[sess]]) for tty, (at, ids) in found.items()}
@@ -51,12 +51,13 @@ def tty_of(pid):
     return None
 
 
-def client(env=os.environ):
-    """(process, name, socket) of the terminal that shows the tmux of env, of several the one used last."""
-    out = subprocess.run([TMUX, "-u", "display-message", "-p", "#{client_pid} #{client_name} #{socket_path}"],
+def client(what, env=os.environ):
+    """A format of the terminal that shows the tmux of env, of several the one used last."""
+    out = subprocess.run([TMUX, "-u", "list-clients", "-t", env["TMUX_PANE"], "-F",
+                          "#{client_activity} #{client_termname} #{%s}" % what],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, env=env).stdout
-    pid, name, sock = out.rstrip("\n").split(" ", 2)
-    return int(pid), name, sock
+    rows = [line.split(" ", 2) for line in out.splitlines()]
+    return max((r for r in rows if r[1] != OURS), key=lambda r: int(r[0]))[2]
 
 
 def over_ssh():
@@ -67,10 +68,10 @@ def over_ssh():
         for _ in range(4):                      # tmux in tmux
             if not env.get("TMUX"):
                 return bool(env.get("SSH_CONNECTION"))
-            env = _environ(client(env)[0])
+            env = _environ(client("client_pid", env))
             if "TERM" not in env:               # every client has it: another user's, that ps does not show us
                 break
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         pass
     return None
 

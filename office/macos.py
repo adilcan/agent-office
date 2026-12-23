@@ -406,7 +406,7 @@ class Clicks(Desk):
         return self.ghostty and s.tmux and not s.iterm
 
     def attach(self, s):
-        sock, pane = s.tmux                      # the server too: the new window's shell may know another one
+        sock, pane, _ = s.tmux                   # the server too: the new window's shell may know another one
         cmd = f" exec {shlex.join([TMUX, '-S', sock, 'attach-session', '-t', pane])}\n"
         try:
             r = subprocess.run(["/usr/bin/osascript", "-e", GHOSTTY, cmd], capture_output=True, text=True, timeout=60)
