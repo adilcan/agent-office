@@ -54,7 +54,8 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
 drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
-`tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo.
+`tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo, and an open tmux session
+beside it, with `office/pane.py`.
 `office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share.
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
@@ -205,16 +206,35 @@ menu beside the sessions has the characters, private mode, "Unpin all sessions" 
 | `p`, `-` `+` | pin or unpin it, move it one place |
 | `c`, `m`, `o` | its compact button, its menu, the office's menu |
 | `t`, `h` or Ctrl+H, `U` | other characters, private mode, unpin all |
+| Ctrl+] | from the office to the open session, and back |
+| `<` `>`, `x` | move the border of the open session, close it |
 | PgUp, PgDn, Home, End, wheel | scroll, when not all sessions fit |
 | `?`, Esc, `q` or Ctrl+C | these keys, close or cancel, quit |
 
-A click opens what the window would open on that machine. Over SSH nothing opens there:
+### Sessions in tmux
 
-| Session | Click over SSH |
-| --- | --- |
-| in tmux | attaches to it in this terminal; detach and the office is back |
-| in tmux, with the office in tmux too | switches your tmux to it; `prefix L` goes back (`prefix l` from another window of the same tmux session), or a detach when it is on another tmux server |
-| not in tmux | says so, or gives you its Remote Control link |
+A click or Enter on a session in tmux opens it inside the office, over SSH and inside tmux too: at the right when
+the terminal has 125 columns or more, else as a tab. It is the session itself. All keys go to it, also Ctrl+C and
+Esc, as do pasted text and the mouse. The bright title and border show who has the keys; Ctrl+] or a click changes
+that. Drag the border to resize, click `×` to close; the session keeps running.
+
+- It takes the size of the pane, also in other terminals that show it, until you close it. Otherwise they stay as
+  they are, with the window and the pane they were on. In the tmux window of the office itself nothing is resized;
+  you see the part around the cursor.
+- The wheel scrolls back through its output, unless its program uses the mouse. Shift+drag selects text the way
+  your terminal does it, across the whole row.
+- Images show in terminals with kitty graphics and its Unicode placeholders (Ghostty, kitty), when the program
+  draws them that way and sends the data along; those drawn before you opened it appear when it draws them again.
+  Around an office in tmux, that tmux needs `allow-passthrough on` and 24-bit colours.
+- Links in its text, and what its program puts on the clipboard, stay behind.
+- Private mode closes it, and none opens in it.
+
+It needs tmux 3.3 or later.
+
+### Other sessions
+
+A click opens what the window would open on that machine; a session that iTerm2 shows is left to it. Over SSH
+nothing opens there: it says so, or gives you the session's Remote Control link.
 
 Links go to your clipboard and into a message; the bot only gives a message.
 
@@ -227,7 +247,8 @@ What to know:
 - On a Mac the sessions of `AGENT_OFFICE_HOST` are only shown; sending the Mac's there is left to `mac.py`. The
   log is `~/Library/Caches/agent-office/tui.log`.
 
-Tested in Ghostty 1.4, in tmux and over SSH to Debian 12; under 2 % of one core and about 30 MB.
+Tested in Ghostty 1.4, in tmux 3.3a and 3.8 and over SSH to Debian 12; under 2 % of one core and about 30 MB, up to
+12 % while an open session writes without a pause.
 
 ## Notes
 
