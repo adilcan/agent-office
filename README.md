@@ -51,6 +51,8 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
 drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
+`tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo.
+`office/desk.py` and `office/macos.py` hold what the windows and `tui.py` share.
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
 `~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was

@@ -15,17 +15,9 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-import cairo
-import gi
-
-gi.require_foreign("cairo")
-gi.require_version("Pango", "1.0")
-gi.require_version("PangoCairo", "1.0")
-from gi.repository import Pango, PangoCairo  # noqa: E402
-
-from .. import kit, pins, render  # noqa: E402
-from ..model import RES_EVERY  # noqa: E402
-from ..render import rgb  # noqa: E402
+from .. import kit, pins, render
+from ..model import RES_EVERY
+from ..render import Pango, PangoCairo, cairo, rgb
 
 FONT = "DejaVu Sans Mono"           # what the terminal shows (Ptyxis, "Monospace 12")
 CW, CH = 8, 16                      # a character cell in design units: twice as tall as wide
@@ -139,8 +131,9 @@ def wrap(s, width, lines):
     return out
 
 
-_FO = cairo.FontOptions()
-_FO.set_hint_metrics(cairo.HINT_METRICS_OFF)        # advances scale exactly: n glyphs = n cells
+if cairo:
+    _FO = cairo.FontOptions()
+    _FO.set_hint_metrics(cairo.HINT_METRICS_OFF)    # advances scale exactly: n glyphs = n cells
 
 
 class _Type:
@@ -167,6 +160,8 @@ class _Type:
 
     def setup(self, g):
         """Font size for the cell, and the row offset that puts a line on whole pixels at scale g."""
+        if cairo is None:
+            return
         if self.ratio is None:
             lay = self._make(kit.scratch(), "M" * 40, False, 100)
             w, h = lay.get_size()
@@ -195,6 +190,8 @@ class _Type:
 
     def put(self, cr, x, y, s, color, bold=False, alpha=1.0):
         """s with the top-left of its first cell at (x, y); returns the cells it took."""
+        if cairo is None:
+            return cr.text(x, y, s, color, bold, alpha)
         cr.set_source_rgba(*rgb(color, alpha))
         n, start, run = 0, 0, []
         for ch in s:
@@ -362,6 +359,9 @@ def _columns(C, n_act, n_rest):
 
 class Terminal:
     NAME, LABEL = "terminal", "Terminal"
+    # text as large as in a terminal if all of it fits with air around its parts; else
+    # smaller text, and only below CELL_EASY a tighter layout
+    SIZES = (True, range(CELL_MAX, CELL_EASY - 1, -1)), (False, range(CELL_EASY, CELL_MIN - 1, -1))
 
     def layout(self, W, H, off, private=False):
         W, H = max(W, 100), max(H, 100)
@@ -369,9 +369,7 @@ class Terminal:
         story = {s.sid: kit.story(s, m, off.now) for s, m in act}
         counts = (len(off.items), len(act), len(rest), not private and any(st[2] for st in story.values()))
         pick = options = None
-        # text as large as in a terminal if all of it fits with air around its parts; else
-        # smaller text, and only below CELL_EASY a tighter layout
-        for air, sizes in ((True, range(CELL_MAX, CELL_EASY - 1, -1)), (False, range(CELL_EASY, CELL_MIN - 1, -1))):
+        for air, sizes in self.SIZES:
             for cw in sizes:
                 cols, rows = int(W // cw), int(H // (2 * cw))
                 options = _columns(cols, len(act), len(rest))
@@ -380,14 +378,14 @@ class Terminal:
                     break
             if pick:
                 break
-        cw, ka, kr = pick or (CELL_MIN, *options[-1])
+        cw, ka, kr = pick or (sizes[-1], *options[-1])
         cols, rows = int(W // cw), int(H // (2 * cw))
         g = cw / CW
         L = Layout(g=g, wd=W / g, hd=H / g, cw=cw, cols=cols, rows=rows,
                    ox=((W - cols * cw) // 2) / g, oy=((H - rows * 2 * cw) // 2) / g,
                    pinned=set(pins.owners(off)))
         rc = render.reach()                                 # the cast's size: critters wear tall hats, Claudes are low
-        L.px = max(1, 8 * cw // (rc["above"] + 14))         # body, the tallest hat and a hop in 4 rows
+        L.px = self._px(cw, rc)
         L.swc = math.ceil((rc["left"] + max(rc["busy"], rc["mug"])) * L.px / cw) + 2    # ... and its arms, a cell on each side
         L.mini = max(1, (4 * cw + 2) // (rc["above"] + 13))             # body and hat in the two rows of an entry
         L.indent = math.ceil(((rc["left"] + rc["mug"]) * L.mini + 3) / cw) + rc["z"]    # with its mug, and its z
@@ -464,6 +462,15 @@ class Terminal:
             L.rest_box = (top, r - top)
         L.empty_row = r + 1
         return L
+
+    @staticmethod
+    def _px(cw, rc):
+        """Screen pixels per sprite cell on deck: body, the tallest hat and a hop in 4 rows."""
+        return max(1, 8 * cw // (rc["above"] + 14))
+
+    @staticmethod
+    def _bot_scale(L, sc):
+        return _whole(sc, 2.4, L.g)
 
     @staticmethod
     def _need(n_items, n_act, n_rest, subs, ka, kr, air):
@@ -890,7 +897,7 @@ class Terminal:
 
     def _bot(self, cr, L, t, hovered):
         lc, lr, lw, lh = L.bot
-        sc = _whole(min(12 * CW / 76.0, (lh * CH - 2) / 54.0), 2.4, L.g)
+        sc = self._bot_scale(L, min(12 * CW / 76.0, (lh * CH - 2) / 54.0))
         cr.save()
         cr.translate(_px(L.x(lc) + (12 * CW - 74.4 * sc) / 2, L.g),
                      _px(L.y(lr) + (lh * CH - 52.8 * sc) / 2 + 2.4 * sc, L.g))

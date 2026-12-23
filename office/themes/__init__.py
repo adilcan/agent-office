@@ -14,8 +14,6 @@ import importlib
 import sys
 import traceback
 
-import cairo
-
 DEFAULT = "terminal"                    # Orbital Lab stays one click away
 _MODULES = ("terminal", "orbital")      # menu order
 _RENAMED = {"orbital2": "orbital"}      # names an older settings.json may still hold
@@ -55,6 +53,7 @@ def other(failed):
 def render_png(theme, off, W, H, path, t=0.4, compact=None, toast="", private=False, scale=1.0,
                major=0.0, hover=None):
     """One frame to a PNG, through the same calls the window makes."""
+    import cairo
     L = theme.layout(W, H, off, private)
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(W * scale), int(H * scale))
     cr = cairo.Context(surf)

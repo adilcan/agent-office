@@ -17,13 +17,17 @@ import math
 import os
 import random
 
-import cairo
-import gi
+try:
+    import cairo
+except ModuleNotFoundError:             # tui.py draws without it: cr is then a cells.Canvas
+    cairo = Pango = PangoCairo = None
+else:
+    import gi
 
-gi.require_foreign("cairo")
-gi.require_version("Pango", "1.0")
-gi.require_version("PangoCairo", "1.0")
-from gi.repository import Pango, PangoCairo  # noqa: E402
+    gi.require_foreign("cairo")
+    gi.require_version("Pango", "1.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import Pango, PangoCairo
 
 BOT_NAME = os.environ.get("AGENT_OFFICE_BOT", "").strip()[:8] or "your bot"     # the cloud's name tag
 BOT_APP = os.environ.get("AGENT_OFFICE_BOT_APP", "").strip() or "ChatGPT"      # what a click on it opens
@@ -256,6 +260,8 @@ def _sprite(rows, pal):
 
 def grid(cr, ox, oy, rows, pal, dx=0, dy=0):
     """Pixel sprite from a cached tiny image, nearest-neighbour: crisp at any scale."""
+    if cairo is None:
+        return cr.sprite(rows, pal, ox + dx * S, oy + dy * S, S)
     surf = _sprite(tuple(rows), tuple(sorted(pal.items())))
     cr.save()
     cr.translate(ox + dx * S, oy + dy * S)
@@ -599,6 +605,8 @@ def draw_screen(cr, x, y, dot, col):
 
 
 def _dots(cr, rows, x, y, dot, col):
+    if cairo is None:
+        return cr.mark(rows, x, y, col)
     cr.set_source_rgba(*rgb(col))
     for j, row in enumerate(rows):
         for i, ch in enumerate(row):

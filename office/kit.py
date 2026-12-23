@@ -1,8 +1,6 @@
 """Helpers shared by the looks in office/themes/: the wording of what a session is doing,
 the order of urgency, the state of a compact button, colour mixing."""
-import cairo
-
-from .render import ago, is_coord, mode_of, rgb  # noqa: F401
+from .render import ago, cairo, is_coord, mode_of, rgb  # noqa: F401
 
 
 def mix(a, b, t):

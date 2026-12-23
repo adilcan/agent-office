@@ -102,7 +102,7 @@ def tmux_panes():
 
 
 class Remote(threading.Thread):
-    """Keeps the ssh stream open; self.last = (received at, dict)."""
+    """Keeps the ssh stream open; self.last = (received at, dict). local: whose sessions to report, or None."""
 
     def __init__(self, local):
         super().__init__(daemon=True)
@@ -116,6 +116,8 @@ class Remote(threading.Thread):
 
     def push(self):
         """This Mac's sessions, when something changed and every 20 s as a sign of life."""
+        if not self.local:
+            return
         rows = [dict(dataclasses.asdict(s), host=LABEL, url=s.web, human_ts=s.human, cpu=round(s.cpu), cpu_hist=[],
                      rss=s.rss >> 24 << 24) for s in self.local.rows]
         if rows != self.sent or time.time() - self.sent_at > 20:
@@ -293,11 +295,12 @@ class Local(threading.Thread):
 
 
 class Reader:
-    """Both sources as one Office. With a remote machine, usage and CPU/RAM in the header are its own."""
+    """Both sources as one Office. With a remote machine, usage and CPU/RAM in the header are its own.
+    report: tell that machine about this Mac's sessions; one of us has to, not two."""
 
-    def __init__(self):
+    def __init__(self, report=True):
         self.local = Local()
-        self.remote = Remote(self.local) if HOST else None
+        self.remote = Remote(self.local if report else None) if HOST else None
         if HOST:
             self.remote.start()
         self.local.start()
