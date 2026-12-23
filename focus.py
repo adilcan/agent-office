@@ -20,7 +20,6 @@ import signal
 import subprocess
 import sys
 import time
-import warnings
 
 PID, NAME, STATE = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 ACT_TOKEN = sys.argv[4] if len(sys.argv) > 4 else ""
@@ -69,6 +68,109 @@ def activate():
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.gnome.Ptyxis", "--object-path",
                     "/org/gnome/Ptyxis", "--method", "org.freedesktop.Application.Activate", pd],
                    capture_output=True, timeout=3)
+
+
+class PtyxisA11y:
+    """The few Atspi calls used here, over plain D-Bus and for Ptyxis only.
+    libatspi's desktop walk opens a private connection to EVERY app; gnome-shell never frees its end
+    (one pidfd + one polled D-Bus connection each), so after a week of clicks and notifications it can
+    sit at 100% CPU polling thousands of dead ones. Measured: 5 walks = 15 leaks, this = 0."""
+    ACC, ACT = "org.a11y.atspi.Accessible", "org.a11y.atspi.Action"
+    ROLES = {37: "page tab", 60: "terminal"}
+
+    class Cache:
+        NONE = 0
+
+    class StateType:
+        ACTIVE = 1
+
+    class Action:
+        @staticmethod
+        def get_action_name(act, i):
+            return act.call(PtyxisA11y.ACT, "GetName", ("(i)", (i,)))
+
+    class Node:
+        def __init__(self, root, dest, path):
+            self.root, self.dest, self.path = root, dest, path
+
+        def call(self, iface, method, args=None):
+            return self.root.call(self.dest, self.path, iface, method, args)
+
+        def prop(self, iface, name):
+            return self.call("org.freedesktop.DBus.Properties", "Get", ("(ss)", (iface, name)))
+
+        def children(self):
+            return [type(self)(self.root, d, p) for d, p in self.call(PtyxisA11y.ACC, "GetChildren")]
+
+        def get_child_count(self):
+            return len(self.children())
+
+        def get_child_at_index(self, i):
+            kids = self.children()
+            return kids[i] if i < len(kids) else None
+
+        def get_name(self):
+            return self.prop(PtyxisA11y.ACC, "Name")
+
+        def get_role_name(self):
+            role = self.call(PtyxisA11y.ACC, "GetRole")
+            return PtyxisA11y.ROLES.get(role, str(role))
+
+        def get_parent(self):
+            return self.prop(PtyxisA11y.ACC, "Parent")
+
+        def get_process_id(self):
+            return self.root.pid(self.dest)
+
+        def get_state_set(self):
+            bits = self.call(PtyxisA11y.ACC, "GetState")
+            return type("States", (), {"contains": staticmethod(lambda s: bool(bits[s // 32] >> (s % 32) & 1))})
+
+        def get_action_iface(self):
+            return self
+
+        def get_n_actions(self):
+            return self.prop(PtyxisA11y.ACT, "NActions")
+
+        def do_action(self, i):
+            return self.call(PtyxisA11y.ACT, "DoAction", ("(i)", (i,)))
+
+        def set_cache_mask(self, _mask):
+            pass
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.GLib = GLib
+        addr = Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+            "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None, 0, 2000, None).unpack()[0]
+        flags = Gio.DBusConnectionFlags
+        self.bus = Gio.DBusConnection.new_for_address_sync(
+            addr, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+
+    def call(self, dest, path, iface, method, args=None):
+        r = self.bus.call_sync(dest, path, iface, method, self.GLib.Variant(*args) if args else None,
+                               None, 0, 1000, None).unpack()
+        return r[0] if r else None
+
+    def pid(self, dest):
+        return self.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                         "GetConnectionUnixProcessID", ("(s)", (dest,)))
+
+    def set_timeout(self, *_):
+        pass
+
+    def get_desktop(self, _i):
+        """An object whose children are the Ptyxis processes only; other apps are never contacted."""
+        apps = []
+        for dest, path in self.call("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root",
+                                    self.ACC, "GetChildren"):
+            try:
+                if open(f"/proc/{self.pid(dest)}/comm").read().strip() == "ptyxis":
+                    apps.append(self.Node(self, dest, path))
+            except (OSError, self.GLib.Error):
+                continue
+        return type("Desktop", (), {"get_child_count": staticmethod(lambda: len(apps)),
+                                    "get_child_at_index": staticmethod(lambda i: apps[i])})
 
 
 def ptyxis_frames(Atspi):
@@ -130,11 +232,7 @@ def find(Atspi, tty):
 def main():
     signal.alarm(10)
     activate()
-    warnings.simplefilter("ignore", DeprecationWarning)
-    import gi
-    gi.require_version("Atspi", "2.0")
-    from gi.repository import Atspi
-    Atspi.set_timeout(400, 2000)
+    Atspi = PtyxisA11y()
     tty = tty_of(PID)
     frame, tab, wrote = find(Atspi, tty)
     try:
