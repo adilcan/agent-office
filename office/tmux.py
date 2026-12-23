@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 
+OURS = "agent-office"           # the TERM of a tui.py's own client (pane.py): no terminal, whichever office looks
 TMUX = shutil.which("tmux", path=os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin")
 
 
@@ -20,14 +21,16 @@ def tmux_panes():
 def _panes(env):
     shown, found = collections.defaultdict(list), {}
     try:                    # -u: else a tmux without a locale garbles the socket's path; no stdin: it would want to know TERM
-        out = subprocess.run([TMUX, "-u", "list-clients", "-F", "client #{session_id} #{client_control_mode}", ";",
+        out = subprocess.run([TMUX, "-u", "list-clients", "-F", "client #{session_id} #{client_control_mode} #{client_termname}", ";",
                               "list-panes", "-a", "-F",  # a dead pane's tty may belong to another terminal by now
                               "pane #{session_id} #{?pane_dead,,#{pane_tty}} #{pane_id} #{socket_path}"],
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, env=env).stdout
         for line in out.splitlines():
             kind, sess, rest = line.split(" ", 2)
             if kind == "client":
-                shown[sess].append(rest == "1")
+                mode, term = rest.split(" ", 1)
+                if term != OURS:
+                    shown[sess].append(mode == "1")
             else:
                 tty, pane, sock = rest.split(" ", 2)
                 found.setdefault(tty, ((sock, pane), set()))[1].add(sess)    # grouped sessions share their panes
