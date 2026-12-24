@@ -56,6 +56,7 @@ QUICK_S = 0.03                  # from a change to the next frame
 UNKNOWN = "tmux does not tell whether you are at this machine"
 TIP_S, GONE_S = 0.6, 15         # the pointer rests this long: a tooltip, for so long; it may have left the terminal
 OFFICE_MIN, PANE_MIN = 44, 80   # columns of the office beside a session, and of that; for less there are tabs
+DEAF_S = 0.5                    # a session has ended while somebody typed: for so long the office does not listen
 SWITCH = "\x1d"                 # Ctrl+]: Claude Code, tmux and shells have no use for it
 TAB = " Office "
 
@@ -264,26 +265,31 @@ class Screen:
 
 # ---------------------------------------------------------------- keys and mouse
 
-TOKEN = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])"                                    # 1-4: the mouse
-                   r"|\x1b\[M...|\x1b[P\]X^_][^\x1b\x07]*(?:\x1b\\|\x07)"                 # an old mouse; answers that come late
-                   r"|\x1b[\[O]([0-?]*[ -/]*[@-~])|(\x1b[\[OP\]X^_]?(?=\x1b)|\x1b[^\x1b\[OP\]X^_]|[^\x1b])", re.S)   # 5: named keys; 6: others
+MOUSE = r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M...|"                                            # 1-4; an old one
+NAMED = r"\x1b[\[O]([0-?]*[ -/]*[@-~])|"                                                       # 5
+TOKENS = {False: re.compile(MOUSE + r"\x1b[P\]X^_][^\x1b\x07]*(?:\x1b\\|\x07)|" + NAMED +     # 6: others. An answer may
+                            r"(\x1b[\[OP\]X^_]?(?=\x1b)|\x1b[^\x1b\[OP\]X^_]|[^\x1b])", re.S),     # come late: in the office any,
+          True: re.compile(MOUSE + r"\x1bP>\|[^\x1b]*\x1b\\|\x1b\[\?[\d;]*c|" + NAMED +             # for a session only what
+                           r"(\x1b[\[O](?![0-?]*[ -/]*(?:[@-~]|\Z))|\x1b(?=\x1b)|\x1b[^\x1b\[O]|[^\x1b])", re.S)}      # we asked
 NAMES = {"A": "up", "B": "down", "C": "right", "D": "left", "Z": "back", "H": "home", "F": "end", "1~": "home", "4~": "end",
          "7~": "home", "8~": "end", "5~": "pgup", "6~": "pgdn", "1;2A": "-", "1;2D": "-", "1;2B": "+", "1;2C": "+"}
 HALF = re.compile(r"\x1b\[?$|\x1b\[<[\d;]*([Mm]|$)|\x1b\[2(0(0(~|$)|$)|$)")      # the start of a mouse report or a paste
 SAME = {"\t": "tab", "\r": "enter", "\n": "enter", " ": "space", "i": "space", "\x1b": "esc", "\x08": "h", "H": "h", "T": "t"}
 PASTE, PASTED = "\x1b[200~", "\x1b[201~"             # around pasted text
+PASTE_MAX = 1 << 20                                  # characters of it
 
 
 class Input:
     """Bytes of the terminal as [("mouse", button, column, row, went up), ("key", name or None, its bytes) or
-    ("paste", a piece of the text, is it the last)]. The bytes are a str that encodes back to them (surrogateescape)."""
+    ("paste", all of the text, or None: too long)]. The bytes are a str that encodes back to them (surrogateescape)."""
 
     def __init__(self):
         self.buf, self.decode = "", codecs.getincrementaldecoder("utf-8")("surrogateescape").decode
-        self.pasting, self.late = False, ""
+        self.pasting, self.pasted, self.late = False, "", ""
         self.given = 0                                      # of buf, what rest() took for keys already
 
-    def feed(self, data):
+    def feed(self, data, raw=False):
+        """raw: for a session, which gets everything that is not an answer to us."""
         self.buf += self.decode(data)
         if self.late and HALF.match(self.late + self.buf):
             self.buf, self.given = self.late + self.buf, len(self.late)
@@ -293,12 +299,14 @@ class Input:
             if self.pasting:                                # nothing of it is a key, however many reads it takes
                 end = self.buf.find(PASTED, at)
                 upto = end if end >= 0 else max(at, len(self.buf) - len(PASTED) + 1)
-                out.append(("paste", self.buf[at:upto], end >= 0))
+                if self.pasted is not None:
+                    self.pasted = self.pasted + self.buf[at:upto] if len(self.pasted) <= PASTE_MAX else None
                 at = upto
                 if end < 0:
                     break
-                self.pasting, at = False, end + len(PASTED)
-            m = TOKEN.match(self.buf, at)
+                out.append(("paste", self.pasted))
+                self.pasting, self.pasted, at = False, "", end + len(PASTED)
+            m = TOKENS[raw].match(self.buf, at)
             if not m:
                 break
             at = m.end()
@@ -306,7 +314,7 @@ class Input:
                 self.pasting = True
             elif m[1]:
                 out.append(("mouse", int(m[1]), int(m[2]) - 1, int(m[3]) - 1, m[4] == "m"))
-            elif m[5] and m[5][0] not in "<=>?":            # those: answers that come late
+            elif m[5] and (raw or m[5][0] not in "<=>?"):   # those: answers that come late
                 out.append(("key", NAMES.get(m[5]), m[0]))
             elif m[6]:
                 out.append(("key", SAME.get(m[6], m[6]), m[0]))
@@ -316,16 +324,17 @@ class Input:
 
     def patience(self, raw):
         """How long the start of something waits for the rest. raw: Esc and Alt+[ are for a session, which wants
-        them now; in the office an Esc takes a little longer, and half of something is no key."""
+        them now; in the office an Esc takes a little longer."""
         return (0.03 if len(self.buf) < 3 else 1) if raw else 0.1 if self.buf == "\x1b" else 1
 
     def rest(self, waited, raw):
-        """Nothing came after it. Pasted text may take longer."""
+        """Nothing came after it. Pasted text may take longer. A session gets what may have been typed, that is all but
+        half a mouse report; in the office half of something is no key."""
         if self.pasting or waited < self.patience(raw):
             return []
         self.late, self.buf = self.buf, ""
-        new = self.late[self.given:] if len(self.late) < 3 else ""
-        if not new or not raw and self.late != "\x1b":
+        new = self.late[self.given:]
+        if not new or (self.late.startswith("\x1b[<") if raw else self.late != "\x1b"):
             return []
         return [("key", "esc" if new == "\x1b" else None, new)]
 
@@ -382,6 +391,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         self.typing = self.beside = False                   # the keys go to it; there is room for both
         self.spot, self.width = (0, 0, 0, 0), 0             # its column, row, columns and rows; the columns asked for
         self.held = None                                    # what the button went down on: office, border, bar or pane
+        self.deaf = 0                                       # until then what is typed was meant for a session
         self.view, self.panes = [], {}
         if not macos and not DEMO:                          # on a Mac its reader does that
             self.panes = tmux.tmux_panes()
@@ -513,7 +523,6 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             line = cells.Canvas(1, 1)
             line.text(0, 0, "┃" if self.typing else "│", AMBER if self.typing else DIM)
             rows = [left + line.cells[0] + right for left, right in zip(self.view, rows)]
-        self.screen.extend(self.typing and self.pane.info.get("extended-keys", "off") != "off")
         self.screen.show(rows, cursor)
 
     def bar(self, cols):
@@ -907,12 +916,16 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         self.give(True)
 
     def close_pane(self, msg=""):
-        """Its session goes on."""
-        gone, self.pane, self.held = self.pane, None, None
+        """Its session goes on. With a message it has ended by itself: what is typed until that can be seen is not for us."""
+        typing = self.typing
+        self.pane.close()
+        self.pane = self.held = None
         self.give(False)
-        gone.close()
         if msg:
             self.say(msg)
+            if typing:
+                self.frame()
+                self.deaf = time.monotonic() + DEAF_S
 
     def give(self, typing):
         """The keys to the open session, or back to the office."""
@@ -921,7 +934,6 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             self.drop_drag()
             self.pane.take()
         self.typing = typing
-        self.screen.keys(typing)
         self.redraw()
 
     def from_pane(self):
@@ -1042,6 +1054,10 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         polled = drawn = came = time.monotonic()
         while not self.quit:
             now = time.monotonic()
+            raw = self.typing or now < self.deaf
+            if raw != self.screen.raw:
+                self.screen.keys(raw)
+            self.screen.extend(self.typing and self.pane.info.get("extended-keys", "off") != "off")
             if now - polled >= POLL_MS / 1000:
                 polled = now
                 self.poll()
@@ -1070,10 +1086,10 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                 data = os.read(0, 4096)
                 if not data:                                # the terminal is gone
                     return
-                came, events = time.monotonic(), self.input.feed(data)
+                came, events = time.monotonic(), self.input.feed(data, self.typing)
             elif self.input.buf:
                 events = self.input.rest(time.monotonic() - came, self.typing)
-            for what, *args in events:
+            for what, *args in events if came >= self.deaf else []:
                 if self.typing and what != "mouse" or what == "paste":
                     self.to_pane(what, *args)
                     continue
@@ -1087,21 +1103,24 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                     break
 
     def to_pane(self, what, *args):
-        """Typed or pasted text. A paste that began in the office stays without effect."""
+        """Typed or pasted text. What was pasted into the office stays without effect."""
         if not self.typing:
             return
-        if what == "paste":
-            self.pane.paste(*args)
-        elif args[1] == SWITCH:
-            self.give(False)
+        if what == "key":
+            if args[1] == SWITCH:
+                self.give(False)
+            else:
+                self.pane.key(args[1])
+        elif args[0] is None:
+            self.say("Not pasted: more than a million characters.")
         else:
-            self.pane.key(args[1])
+            self.pane.paste(args[0])
 
 
 def main():
     if not (sys.stdin.isatty() and sys.stdout.isatty()) or os.environ.get("TERM", "dumb") == "dumb":
         sys.exit("tui.py draws on a terminal: start it in one, without redirecting its input or output.")
-    screen, (r, w) = Screen(), os.pipe()
+    screen, office, (r, w) = Screen(), None, os.pipe()
     os.set_blocking(w, False)
 
     def stop(n, _):
@@ -1133,7 +1152,8 @@ def main():
         with open(os.path.join(macos.CACHE, "tui.log") if macos else os.devnull, "w") as log:
             for fd in (1, 2):                               # what the office prints, or a program it starts, does not
                 os.dup2(log.fileno(), fd)                   # belong on the screen
-        Office(screen).run(r)
+        office = Office(screen)
+        office.run(r)
     except KeyboardInterrupt:
         pass
     except OSError as e:
@@ -1142,6 +1162,8 @@ def main():
     finally:
         for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP, signal.SIGCONT):
             signal.signal(n, signal.SIG_IGN)
+        if office and office.pane:
+            office.pane.close()
         screen.leave()
         sys.stdout.flush()
         os.dup2(screen.fd, 1)

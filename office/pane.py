@@ -146,7 +146,6 @@ class Pane:
         self.fresh, self.gone, self.why = False, "", ""                 # for tui.py: a new screen; why it is over
         self.back = 0                                                   # lines scrolled up
         self.want, self.sent = None, None
-        self.pasted = False
         self.window = self.after = None                                 # that we have resized; what will undo it
         self.raw, self.images = b"", []
         self.part_of, self.parts, self.size, self.known = None, [], 0, set()    # the image that is coming in; the numbers of all
@@ -332,16 +331,14 @@ class Pane:
             self.live()
             self.tell(f"send-keys -t {self.id} {quoted((with_ + name).encode('utf-8', 'replace'))}")
 
-    def paste(self, text, last):
-        """A piece of pasted text; with the last one the program gets it, as one paste."""
-        data, name = text.encode("utf-8", "surrogateescape").replace(b"\0", b""), f"agent-office-{os.getpid()}"
-        if data:
-            self.tell(f"set-buffer {'-a ' if self.pasted else ''}-b {name} -- {quoted(data)}")
-            self.pasted = True
-        if last and self.pasted:
-            self.live()
-            self.tell(f"paste-buffer -d -p -r -b {name} -t {self.id}")
-            self.pasted = False
+    def paste(self, text):
+        """As one paste, if the program knows that. Other sessions can read tmux's buffers: ours is there for this one
+        line only, which tmux runs through at once. The if-shell: a tmux 3.3 crashes when it pastes into a dead pane, and
+        should the pasting fail, the rest still runs."""
+        name, data = f"agent-office-{os.getpid()}", text.encode("utf-8", "surrogateescape").replace(b"\0", b"")
+        self.live()
+        self.tell(f"set-buffer -b {name} -- {quoted(data)} ; if-shell -F -t {self.id} '#{{?pane_dead,,1}}' "
+                  f"{{ paste-buffer -p -r -b {name} -t {self.id} }} ; delete-buffer -b {name}")
 
     def mouse(self, button, col, row, up, cols, rows):
         """At a cell of its place, which has cols x rows: for the program, if it wants to know; else the wheel scrolls."""
