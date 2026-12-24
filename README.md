@@ -299,7 +299,8 @@ today and in 7 days. Or ask for it.
 - With a subscription there is no bill, the tokens count towards its limits.
 - A run has 8 tools of the two connectors, all of them reading, and nothing else: no files, no commands, no other server.
 - It runs only while the Supervisor does. The first run looks back a day, one after a break up to 7 days. When it fails, the
-  next one starts from the same time again, and the Supervisor tells you once.
+  next one starts from the same time again, and the Supervisor tells you once. So it does when a run left out one of its searches
+  or channels.
 - What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`.
 
 Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
