@@ -297,7 +297,9 @@ class Reader:
                 off.pending_ok = False
         rows = self.local.rows
         off.sessions += rows
-        off.items += model.waiting(rows)
+        found, ok = model.pending()             # by the Supervisor's check (office/inbox.py), if there is one
+        off.pending_ok = off.pending_ok and (ok or not os.path.exists(model.PENDING))
+        off.items = found + off.items + model.waiting(rows)     # first: the inbox shows a few rows, and sessions have a desk
         return off
 
 
