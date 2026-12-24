@@ -211,7 +211,8 @@ def asked(tool, args, uid, since, day):
     for k, v in args.items():
         if k in ("keywords", "filters", "query"):
             words |= {x.strip("\"',[]") for x in (" ".join(map(str, v)) if isinstance(v, list) else str(v or "")).split()}
-        elif not (not v or k in PLAIN or k in ("after", "oldest") and number(v) <= since or k == "content_types" and "messages" in v or
+        elif not (v in (None, "") or k in PLAIN or k in ("after", "oldest") and number(v) <= since or
+                  k == "content_types" and "messages" in str(v) or
                   k in ("limit", "pageSize") and number(v) >= (100 if "read_channel" in tool else 20)):
             less.append(k)
     if tool.endswith("slack_read_channel"):
@@ -301,17 +302,17 @@ def sent(mail):
 
 
 def began(row):
-    with contextlib.suppress(KeyError, TypeError, ValueError):
-        return datetime.fromisoformat(row["since"]).timestamp()
+    """Since when a row waits that a run has made, see entry(). None: it is another program's, and no run touches it."""
+    with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        conversation, _, message = row["id"].partition(":")
+        if message and row.get("ref") == {"slack": row["id"], "gmail": conversation}.get(row.get("kind")):
+            return time.mktime(time.strptime(row.get("since"), "%Y-%m-%dT%H:%M:%S"))
 
 
 def moved(row, shown):
-    """Whether something came later than the row in its own conversation. Without that no run takes it off or replaces it."""
-    since = row and began(row)
-    if not since:
-        return False
-    conversation, own = str(row.get("ref")).partition(":")[0], str(row.get("id")).partition(":")[2]
-    return any(at and int(at) > since for m, (at, _) in shown.get((row.get("kind"), conversation), {}).items() if m != own)
+    """Whether something came later than this row of a run in its conversation. Without that no run takes it off or replaces it."""
+    conversation, _, own = row["id"].partition(":")
+    return any(at and int(at) > began(row) for m, (at, _) in shown.get((row["kind"], conversation), {}).items() if m != own)
 
 
 def workspace(told):
@@ -353,7 +354,7 @@ def who(s):
 
 def run(s):
     """Returns why it failed, or None."""
-    tmp, bad, shown, before = os.path.join(C.DIR, "run"), [], {}, items()
+    tmp, bad, shown, before = os.path.join(C.DIR, "run"), [], {}, [i for i in items() if began(i)]
     old = strict(SEEN, {"last_ok": time.time() - FIRST, "seen": []}, lambda d: isinstance(d, dict) and isinstance(d.get("seen"), list) and
                  isinstance(d.get("last_ok"), (int, float)))
     shutil.rmtree(tmp, ignore_errors=True)              # of one that was stopped
@@ -391,10 +392,10 @@ def run(s):
             bad.append("It named a message that Slack or Gmail did not show it.")
         log(start, out, failed=bad)
         if "findings" in res:
-            rows, ids = {i.get("id"): i for i in before}, {f"{c}:{m}" for (_, c), there in shown.items() for m in there}
+            rows, ids = {i["id"]: i for i in before if moved(i, shown)}, {f"{c}:{m}" for (_, c), there in shown.items() for m in there}
             res.update(findings=list({f["id"]: f for f in found if f}.values()),
                        inspected_ids=[i for i in res.get("inspected_ids") or [] if i in ids],
-                       resolved=[r for r in res.get("resolved") or [] if moved(rows.get(r["id"]), shown)])
+                       resolved=[r for r in res.get("resolved") or [] if r["id"] in rows])
         return out
 
     # claude-checker does the rest, on copies
@@ -431,18 +432,22 @@ def publish(before, shown, old):
     """The run's copies into the real files. The list may have changed meanwhile: only what the run itself found or
     crossed off changes. old: something could not be read, so the next run starts from the same time again, and
     is not told to skip what this one has seen."""
-    gone = {i.get("id") for i in before} - {i.get("id") for i in W.load(C.PENDING, {}).get("items", [])}
+    gone = {i["id"] for i in before} - {i["id"] for i in W.load(C.PENDING, {}).get("items", [])}
     found = [f for name in os.listdir(C.INBOX) for f in W.load(os.path.join(C.INBOX, name), {})["findings"]]
 
     def edit(rows):
         for new in map(entry, found):                   # it takes the place of the mails before it, not that of a later one
-            rows = [r for r in rows if r.get("ref") != new["ref"] or r.get("id") == new["id"] or not moved(r, shown)]
-            if not any(r.get("ref") == new["ref"] and (r.get("id") == new["id"] or (began(r) or 0) > began(new)) for r in rows):
-                rows = rows + [new]
-        return [r for r in rows if r.get("id") not in gone]
+            same = [r for r in rows if r.get("ref") == new["ref"]]
+            old = [r for r in same if began(r) and r["id"] != new["id"] and moved(r, shown)]
+            rows = [r for r in rows if r not in old]
+            if not any(r.get("id") == new["id"] or (began(r) > began(new) if began(r) else not old) for r in same if r not in old):
+                rows.append(new)
+        return [r for r in rows if not (began(r) and r["id"] in gone)]
 
     there = items()
     fresh = {r["id"] for r in edit(there) if r not in there}
+    # another program's row of the same mail thread stands for it in the list, but this may be a later mail: it is told
+    fresh |= {f["id"] for f in found if f["source"] == "gmail" and any(r.get("ref") == entry(f)["ref"] and not began(r) for r in there)}
     for f in sorted(found, key=lambda f: f["urgency"] != "urgent"):     # one event each: a wake takes as many as fit
         if f["id"] in fresh:
             event("finding", f"finding:{f['id']}", **f)
@@ -476,8 +481,8 @@ def done(ids):
     off = {}
 
     def edit(rows):
-        off.update({r["id"]: r for r in rows if r.get("id") in ids})
-        return [r for r in rows if r.get("id") not in ids]
+        off.update({str(r.get("id")): r for r in rows if str(r.get("id")) in ids})
+        return [r for r in rows if str(r.get("id")) not in ids]
 
     change(edit)
     for i in ids:

@@ -302,7 +302,8 @@ today and in 7 days. Or ask for it.
   next one starts from the same time again, and the Supervisor tells you once. So it does when a run left out one of its searches
   or channels, or asked for less.
 - A run takes something off the list only after a later message in the same conversation. What you settled elsewhere, by phone
-  or in another mail, stays until you say so. With more than 20 hits in one search it may miss some.
+  or in another mail, stays until you say so. So do the items that other programs put into `pending.json`, until those take them
+  off. With more than 20 hits in one search it may miss some.
 - What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`.
 
 Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
