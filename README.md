@@ -220,8 +220,8 @@ the window.
 
 By itself it speaks up for a permission prompt after 1 minute, a question after 15, at 08:50 with the day (from Google
 Calendar, if that is connected in Claude) and at 12, 15, 18 and 21 h. It pushes once in 10 minutes at most, what comes
-in between follows when they are over, and from 23 to 8 h only what is urgent. At 70 % context it has a session save its
-notes, at 80 and 95 % of your plan it tells you. Regular checks of a session go into
+in between follows when they are over, and from 23 to 8 h only what is urgent. It also tells you when a
+session is at 70 % context, and at 80 and 95 % of your plan. Regular checks of a session go into
 `~/.config/claude-supervisor/checks.json` ([example](supervisor/config/claude-supervisor/checks.example.json)). An entry
 that is not right is left out, and it tells you once.
 
@@ -233,8 +233,8 @@ What to know:
 - It cannot type into other sessions: a hook leaves it no shell but its own script, `./claude-watch`. It can read files and the web,
   use the connectors of claude.ai, and write its notes, the first task of a new session and its own settings. No subagents, no
   other MCP servers. Permissions and questions stay yours to answer, in the session itself.
-- Of its own accord it leaves a session alone that you wrote to in the last 10 minutes. That, and when it pushes, are
-  instructions to Claude, not a lock.
+- It messages a session only when you say so, press the compact button or have scheduled a check; a check leaves a session
+  alone that you wrote to in the last 10 minutes. That, and when it pushes, are instructions to Claude, not a lock.
 - Watching costs no tokens: a script looks every 20 s (about 1 % of one core) while the Supervisor runs, and wakes it only
   when there is something. A wake took 1 to 4 requests and 2 to 15 cents with Sonnet; the four fixed times a day and the
   morning are wakes too. Without the Supervisor nothing watches.
