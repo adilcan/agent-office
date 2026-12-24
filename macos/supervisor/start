@@ -1,0 +1,19 @@
+#!/bin/zsh
+# Starts the Supervisor, a Claude Code session named SUPERVISOR in tmux; when it runs already, goes to it.
+#   start [options of claude]     -c: go on with the last conversation, --model sonnet, --remote-control, ...
+dir=${0:a:h} here=${0:A:h}
+claude=${commands[claude]:-$HOME/.local/bin/claude}
+state=${AGENT_OFFICE_STATE:-$HOME/.local/state/claude-supervisor}
+pid=${"$(<$state/waiter)"#* } 2>/dev/null
+if ! tmux has-session -t "=SUPERVISOR" 2>/dev/null; then
+  if [[ $(ps -o command= -p ${pid:-0} 2>/dev/null) == *"--name SUPERVISOR"* ]]; then
+    echo "SUPERVISOR runs already, but not in this tmux (process $pid)." >&2; exit 1
+  fi
+  # The rules go in as part of the system prompt, new at every request: so they are those of the checkout, also with -c.
+  # tmux has the environment of its first session, not this one. --tools: it does not see what the hook would refuse.
+  tmux new-session -d -s SUPERVISOR -e AGENT_OFFICE_STATE=$state -c "${dir//\#/##}/" $claude --name SUPERVISOR \
+    --plugin-dir $here/mod --settings $here/settings.json --tools "$($dir/claude-watch tools)" \
+    --append-system-prompt-file $here/CLAUDE.md --system-prompt-snapshot off "$@" || exit
+fi
+[[ -n $TMUX ]] && exec tmux switch-client -t "=SUPERVISOR"
+exec tmux attach-session -t "=SUPERVISOR"

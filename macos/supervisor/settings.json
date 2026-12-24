@@ -1,0 +1,50 @@
+{
+  "agentPushNotifEnabled": true,
+  "statusLine": {"type": "command", "command": "\"$CLAUDE_PROJECT_DIR/claude-watch\" statusline"},
+  "hooks": {
+    "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "${CLAUDE_PROJECT_DIR}/claude-watch", "args": ["guard"], "onFailure": "block"}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "${CLAUDE_PROJECT_DIR}/claude-watch", "args": ["wait"], "asyncRewake": true, "timeout": 604800}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "${CLAUDE_PROJECT_DIR}/claude-watch", "args": ["wait"], "asyncRewake": true, "timeout": 604800}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PROJECT_DIR}/claude-watch", "args": ["wait"], "asyncRewake": true, "timeout": 604800}]}]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(./claude-watch *)",
+      "Edit(./new/*.md)",
+      "Edit(./notes.md)",
+      "Edit(~/.config/claude-supervisor/*.json)",
+      "SendMessage",
+      "PushNotification",
+      "mcp__claude_ai_Google_Calendar__list_*",
+      "mcp__claude_ai_Google_Calendar__get_*",
+      "mcp__claude_ai_Google_Calendar__search_*",
+      "mcp__claude_ai_Slack__slack_read_*",
+      "mcp__claude_ai_Slack__slack_search_*",
+      "mcp__claude_ai_Gmail__get_*",
+      "mcp__claude_ai_Gmail__search_*"
+    ],
+    "ask": [
+      "Edit(~/.config/claude-supervisor/inbox.json)",
+      "mcp__*__slack_send*",
+      "mcp__*__slack_schedule*",
+      "mcp__*mail*__reply*",
+      "mcp__*mail*__send*"
+    ],
+    "deny": [
+      "Edit(//**/.claude/settings*)",
+      "mcp__*__slack_add*",
+      "mcp__*__slack_complete*",
+      "mcp__*__slack_create*",
+      "mcp__*__slack_get_file*",
+      "mcp__*__slack_update*",
+      "mcp__*mail*__apply*",
+      "mcp__*mail*__create*",
+      "mcp__*mail*__delete*",
+      "mcp__*mail*__forward*",
+      "mcp__*mail*__*label*",
+      "mcp__*mail*__*mark*",
+      "mcp__*mail*__*trash*",
+      "mcp__*mail*__update*"
+    ]
+  }
+}

@@ -5,8 +5,6 @@ import atexit
 import collections
 import dataclasses
 import glob
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -17,7 +15,6 @@ import threading
 import time
 import zlib
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.expanduser("~/Library/Caches/agent-office")
 os.makedirs(CACHE, mode=0o700, exist_ok=True)
 os.environ["XDG_RUNTIME_DIR"] = os.path.dirname(CACHE)      # snapshots hold session texts: not in /tmp
@@ -25,6 +22,7 @@ os.environ["XDG_RUNTIME_DIR"] = os.path.dirname(CACHE)      # snapshots hold ses
 from . import model, render  # noqa: E402
 from .desk import APP, WEB, Desk  # noqa: E402
 from .tmux import TMUX, tmux_panes  # noqa: E402
+from .watch import W, sessions  # noqa: E402
 
 HOST = os.environ.get("AGENT_OFFICE_HOST", "")
 REMOTE_DIR = os.environ.get("AGENT_OFFICE_REMOTE_DIR", "~/agent-office")
@@ -67,13 +65,11 @@ while True:
 """
 
 
-def load_watch():
-    path = os.path.join(HERE, "supervisor", "bin", "claude-watch")
-    sys.dont_write_bytecode = True
-    loader = importlib.machinery.SourceFileLoader("claude_watch", path)
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_watch", loader))
-    loader.exec_module(mod)
-    return mod
+def short(name):
+    """A session named by the time, 2026-01-31_0930_login-bug, shows as its topic. It is found by its real name. One whose
+    topic is the coordinator's name keeps all of it: it is not the coordinator."""
+    topic = re.sub(r"^\d{4}-\d\d-\d\d_\d{4}_(?=.)", "", name)
+    return name if topic.upper() == model.COORDINATOR else topic
 
 
 class Remote(threading.Thread):
@@ -93,8 +89,8 @@ class Remote(threading.Thread):
         """This Mac's sessions, when something changed and every 20 s as a sign of life."""
         if not self.local:
             return
-        rows = [dict(dataclasses.asdict(s), host=LABEL, url=s.web, human_ts=s.human, cpu=round(s.cpu), cpu_hist=[],
-                     rss=s.rss >> 24 << 24) for s in self.local.rows]
+        rows = [dict(dataclasses.asdict(s), name=f"{LABEL} · {s.real}", host=LABEL, url=s.web, human_ts=s.human,
+                     cpu=round(s.cpu), cpu_hist=[], rss=s.rss >> 24 << 24) for s in self.local.rows]
         if rows != self.sent or time.time() - self.sent_at > 20:
             self.proc.stdin.write(json.dumps({"updated": time.time(), "sessions": rows}) + "\n")
             self.proc.stdin.flush()
@@ -134,7 +130,7 @@ class Local(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.rows, self.watch = [], load_watch()
+        self.rows, self.watch = [], W
         self.sys_cpu, self.mem, self.cpu_hist, self._all = 0.0, (0, 0), collections.deque(maxlen=model.HIST), None
         self._seen, self._cpu, self._hist, self._use, self._use_at, self._tty = {}, {}, {}, {}, 0.0, {}
 
@@ -218,33 +214,26 @@ class Local(threading.Thread):
             human, end, asks, act = self.texts(path, "idle") if path else (0.0, 0.0, False, {})
             asks = asks and time.time() - end < 86400        # an old question is not waiting any more
             last = max(human, end) or float(r.get("lastActivityAt") or 0) / 1000
-            s = model.Session(name=f"{LABEL} · " + (r.get("title") or sid[:8]), pid=-zlib.crc32(sid.encode()), sid=sid,
+            name = r.get("title") or sid[:8]
+            s = model.Session(name=f"{LABEL} · {short(name)}", pid=-zlib.crc32(sid.encode()), sid=sid,
                               state="waiting" if asks else "idle", why="question" if asks else "",
                               since=end if asks else last, context=int(self.watch.context_pct(path)[0] or 0),
                               cwd=r.get("cwd", ""), turn_end=end, **act)
             ids = r.get("bridgeSessionIds") or []
-            s.human, s.app, s.web = human, r["sessionId"], WEB + ids[-1] if ids else ""
+            s.real, s.human, s.app, s.web = name, human, r["sessionId"], WEB + ids[-1] if ids else ""
+            s.pin = f"{LABEL} · {name}"
             rows.append(s)
         return rows
 
     def scan(self):
-        regs = []
-        for p in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
-            r = model._json(p)
-            if not r or r.get("kind") != "interactive":
-                continue
-            try:
-                os.kill(int(r["pid"]), 0)
-            except (OSError, KeyError, ValueError):
-                continue
-            regs.append(r)
+        regs = sessions()
         pids = [r["pid"] for r in regs]
         if time.monotonic() - self._use_at >= model.RES_EVERY or set(pids) - set(self._use):
             self._use_at, self._use = time.monotonic(), self.usage(pids)
         panes = tmux_panes()
         rows = []
         for r in regs:
-            status = {"shell": "busy"}.get(r.get("status"), r.get("status") or "idle")
+            status = {"shell": "idle"}.get(r.get("status"), r.get("status") or "idle")      # its turn is over, a command of it runs on
             path = self.watch.transcript(r["sessionId"])
             human, end, asks, act = self.texts(path, status) if path else (0.0, 0.0, False, {})
             changed = float(r.get("statusUpdatedAt") or 0) / 1000
@@ -256,12 +245,15 @@ class Local(threading.Thread):
             elif status == "idle":
                 since = max(human, end) or changed
             cpu, rss = self._use.get(r["pid"], (0.0, 0))
-            s = model.Session(name=f"{LABEL} · " + (r.get("name") or r["sessionId"][:8]), pid=r["pid"],
+            name = r.get("name") or r["sessionId"][:8]
+            s = model.Session(name=name if name.upper() == model.COORDINATOR else f"{LABEL} · {short(name)}", pid=r["pid"],
                               sid=r["sessionId"], state=state, why=why, since=since,
                               context=int(self.watch.context_pct(path)[0] or 0), cwd=r.get("cwd", ""),
                               turn_end=end, cpu=cpu, rss=rss, cpu_hist=tuple(self._hist.get(r["pid"], ())), **act)
-            s.human, s.web = human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
+            s.real, s.human, s.web = name, human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
+            s.pin = f"{LABEL} · {name}"
             s.app = (r.get("hostSessionId") or "") if r.get("entrypoint") == "claude-desktop" else ""
+            s.command = r.get("status") == "shell"
             s.tmux, shown = panes.get(self._tty.get(r["pid"]), ((), []))
             s.clients, s.iterm = len(shown), any(shown)
             rows.append(s)
@@ -305,7 +297,8 @@ class Reader:
             if now - at < GONE_AFTER:
                 for r in rows:
                     s = model.Session(**r)
-                    s.host, s.app = HOST, ""
+                    s.real = s.pin = s.name
+                    s.name, s.host, s.app = short(s.name), HOST, ""
                     s.url = APP + bridge[s.sid] if bridge.get(s.sid) else ""
                     off.sessions.append(s)
                 off.items = model.waiting(off.sessions) + [model.Item(**i) for i in items]
@@ -313,7 +306,9 @@ class Reader:
                 off.pending_ok = False
         rows = self.local.rows
         off.sessions += rows
-        off.items += model.waiting(rows)
+        found, ok = model.pending()             # by the Supervisor's check (office/inbox.py), if there is one
+        off.pending_ok = off.pending_ok and (ok or not os.path.exists(model.PENDING))
+        off.items = found + off.items + model.waiting(rows)     # first: the inbox shows a few rows, and sessions have a desk
         return off
 
 
@@ -350,11 +345,11 @@ end run
 """
 
 
-COMPACT = f"Compact works in the office on {HOST} only." if HOST else "Compact needs the coordinator (supervisor/)."
+COMPACT = (f"Compact works in the office on {HOST} only." if HOST else "Compact works on Linux only.") + " Here: type /compact in the session."
 
 
 class NoCompact:
-    """Compact needs the coordinator's machine; here the button only says so."""
+    """The sessions of a Mac compact by themselves; here the button only says so."""
 
     def __init__(self, win):
         self.st, self.win = {}, win
@@ -445,6 +440,8 @@ class Clicks(Desk):
             if not self.private:
                 lines += [f"{k}: {v}" for k, v in (("doing", s.doing), ("last reply", s.last_reply),
                                                    ("you asked", s.last_ask)) if v]
+            if s.command:
+                lines.append("a background command of it still runs")
             if s.clients:
                 lines.append(f"tmux: attached in {s.clients} terminal{'s' if s.clients > 1 else ''}")
             lines.append(f"click: {self.click_does(s)}")

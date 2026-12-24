@@ -25,6 +25,7 @@ INBOX = os.path.join(STATE, "inbox")
 STATUS = os.path.join(STATE, "status.json")
 PENDING = os.path.join(STATE, "pending.json")        # items waiting on him, kept by SUPERVISOR (Agent Office board)
 RESOLVED = os.path.join(STATE, "pending-resolved.jsonl")
+LOOK_BACK = 24 * 3600                                # never look back more than a day
 
 # other MCP servers: denied so their tools don't even appear in the deferred list (smaller, cheaper context)
 DENY = ["mcp__<your_other_server>__*", "mcp__claude_ai_Atlassian__*", "mcp__claude_ai_Atlassian_MCP__*",
@@ -123,6 +124,18 @@ def save(path, data):
     os.replace(tmp, path)
 
 
+def ask(prompt, schema):
+    cmd = ["claude", "-p", "--model", "sonnet", "--no-session-persistence", "--tools", "ToolSearch",
+           "--permission-mode", "dontAsk", "--allowedTools", *READ_TOOLS, "--disallowedTools", *DENY,
+           # no hooks: a PreToolUse LLM permission classifier sometimes answers "ask" on these read-only Slack reads, and in
+           # dontAsk mode an ask is a deny (mention search + alert channel reads were blocked). The read-only
+           # allowlist + write-tool denylist above already bound what this run can do.
+           "--settings", '{"disableAllHooks": true}',
+           "--json-schema", schema, "--output-format", "json", prompt]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=DIR)
+    return json.loads(p.stdout)
+
+
 def main():
     if "<" in SLACK_UID + USER_NAME + ALERT_CHANNELS + DEV_CHANNEL + COMPANY_DOMAIN:
         sys.exit("claude-checker: set USER_NAME / SLACK_UID / channels at the top of this file first")
@@ -131,7 +144,7 @@ def main():
     st = {} if test else load(CSTATE, {})
     start = time.time()
     since = st.get("last_ok") or (start - 2 * 3600)
-    since = max(since - 120, start - 24 * 3600)  # 2 min overlap; never look back more than a day
+    since = max(since - 120, start - LOOK_BACK)  # 2 min overlap
     seen = st.get("seen", [])
     sessions = [r["name"] for r in load(STATUS, {}).get("sessions", [])
                 if r.get("human_ts") and (r.get("name") or "").lower() != "supervisor"]
@@ -143,16 +156,9 @@ def main():
                            day=(datetime.fromtimestamp(since) - timedelta(days=1)).strftime("%Y-%m-%d"),
                            sessions=json.dumps(sessions, ensure_ascii=False), seen=json.dumps(seen[-200:]),
                            pending=json.dumps(open_items, ensure_ascii=False))
-    cmd = ["claude", "-p", "--model", "sonnet", "--no-session-persistence", "--tools", "ToolSearch",
-           "--permission-mode", "dontAsk", "--allowedTools", *READ_TOOLS, "--disallowedTools", *DENY,
-           # no hooks: a PreToolUse LLM permission classifier sometimes answers "ask" on these read-only Slack reads, and in
-           # dontAsk mode an ask is a deny (mention search + alert channel reads were blocked). The read-only
-           # allowlist + write-tool denylist above already bound what this run can do.
-           "--settings", '{"disableAllHooks": true}',
-           "--json-schema", open(SCHEMA).read(), "--output-format", "json", prompt]
+    schema = open(SCHEMA).read()
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=DIR)
-        out = json.loads(p.stdout)
+        out = ask(prompt, schema)
     except Exception as e:
         print(f"checker failed: {e!r}", file=sys.stderr)
         sys.exit(1)

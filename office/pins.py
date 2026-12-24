@@ -24,8 +24,8 @@ def owners(off):
     out = {s.sid: ids[s.sid] for s in ours if s.sid in ids}
     spare = {p.get("name"): p for p in off.pins if p["sid"] not in out}
     for s in ours:
-        if s.sid not in out and s.name in spare:
-            out[s.sid] = spare.pop(s.name)
+        if s.sid not in out and (s.pin or s.name) in spare:
+            out[s.sid] = spare.pop(s.pin or s.name)
     return out
 
 
@@ -45,6 +45,7 @@ def arrange(off):
         for slot, pair in sorted(fixed[at], key=lambda f: f[0]):
             last = min(max(slot, last + 1), len(row))
             row.insert(last, pair)
+    first.sort(key=lambda p: bool(p[0].host))           # the other machine's after our own
     return first + free[DECK], free[REST]
 
 
@@ -65,7 +66,7 @@ def place(off, s, at, slot):
     row.insert(slot, s)
     now = {id(own[o.sid]): i for i, o in enumerate(row) if o.sid in own and o.sid != s.sid}
     out = [dict(p, slot=now.get(id(p), p["slot"])) for p in remove(off, s.sid)]
-    return (out + [{"sid": s.sid, "name": s.name, "at": at, "slot": slot}])[-KEEP:]
+    return (out + [{"sid": s.sid, "name": s.pin or s.name, "at": at, "slot": slot}])[-KEEP:]
 
 
 def remove(off, sid):

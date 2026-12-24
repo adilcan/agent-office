@@ -57,6 +57,8 @@ class Session:
     url: str = ""              # its Remote Control page
     # not annotated on purpose: no dataclass field, so asdict() keeps it from an older checkout elsewhere
     clients = 0                # terminals attached to its tmux session (mac.py, tui.py)
+    command = False            # its turn is over, but a background command of it runs on (mac.py)
+    pin = ""                   # the name its pin has, when that is not the one shown (mac.py)
 
 
 @dataclass
@@ -180,6 +182,17 @@ def waiting(sessions):
     return rows
 
 
+def pending():
+    """The rows of pending.json, and whether it could be read."""
+    pj = _json(PENDING)
+    try:
+        rows = [Item(id=str(it.get("id", "")), kind=str(it.get("kind", "")), who=str(it.get("who", "")), what=str(it.get("what", "")),
+                     since=str(it.get("since", "")), link=str(it.get("link") or "")) for it in (pj or {}).get("items") or []]
+    except (TypeError, AttributeError):             # not what README describes
+        return [], False
+    return rows, isinstance(pj, dict)
+
+
 class Reader:
     """Keeps a little memory between polls (hud token counters, first-seen-waiting)."""
 
@@ -230,12 +243,8 @@ class Reader:
 
         off.sessions += remote_sessions(now)
         off.items = waiting(off.sessions)           # these first: mac.py counts on it
-        pj = _json(PENDING)
-        off.pending_ok = isinstance(pj, dict)
-        for it in (pj or {}).get("items") or []:
-            off.items.append(Item(id=str(it.get("id", "")), kind=str(it.get("kind", "")),
-                                  who=str(it.get("who", "")), what=str(it.get("what", "")),
-                                  since=str(it.get("since", "")), link=str(it.get("link") or "")))
+        more, off.pending_ok = pending()
+        off.items += more
         return off
 
     def _session(self, s, pid, snap_t, now):

@@ -22,7 +22,8 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Per session: what it is doing, its last reply, your last ask, context %, CPU and RAM of
   its process tree.
 - Header: 5-hour / 7-day usage, machine CPU and RAM, a small CPU graph.
-- Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`.
+- Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`. On a Mac the
+  [Supervisor](#slack-and-mail) can put the Slack messages and mails there that wait on you.
 - Click a session → its terminal tab comes to the front (Ptyxis on Linux, iTerm2 on macOS; one in
   tmux on macOS gets a new Ghostty window). Click an inbox row → its link or its session.
 - The coordinator always sits first on deck. Drag any other session to another place, also between "on deck" and
@@ -56,7 +57,9 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
 `tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo, and an open tmux session
 beside it, with `office/pane.py`.
-`office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share.
+`office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share. `office/watch.py`
+finds the sessions of a Mac, and watches them for its [Supervisor](#supervisor), with `office/inbox.py` (Slack and mail)
+and `office/reopen.py` (after a restart).
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
 `~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was
@@ -175,14 +178,141 @@ What to know:
 - Only the tmux server that a plain `tmux` command talks to is looked at, and the one the office itself was
   started in, if any. A session that iTerm2 shows through its
   own tmux mode (`tmux -CC`) is left to iTerm2.
-- The compact button does nothing here. Sessions in the Claude app show no context %.
+- A session with a date and time in front, `2026-01-31_0930_login-bug`, shows as `login-bug`. Everything else, the Linux
+  machine too, knows it by its whole name.
+- The compact button does nothing here: type `/compact` in the session.
+- Context % is of the size at which Claude Code compacts: on models with a million tokens that is 400,000, or what you
+  set with `/autocompact`. It does not see `--autocompact` or a variable of one shell, and shows 0 % where it cannot tell
+  (Opus and Sonnet 4.6).
 - With `--host`, usage, CPU and RAM in the header are the Linux machine's. Without it they are the Mac's, and
-  usage needs `~/.local/state/claude-supervisor/usage.json` from claude-hud (`externalUsageWritePath`).
+  usage comes from the Supervisor, or from claude-hud (`externalUsageWritePath`: `~/.local/state/claude-supervisor/usage.json`).
 - RAM in the header is the Mac's memory pressure (what `memory_pressure -Q` leaves of 100 %), not all memory in use.
 - The `claude://` links and the app's session files are not a documented interface; an update may change them.
 - Log and snapshot (`kill -USR1`) are in `~/Library/Caches/agent-office/`.
 
 Tested on macOS 26.6 (Apple silicon) with Homebrew's GTK 4.24; about 10 % of one core and 120 MB while visible.
+
+### Supervisor
+
+One Claude Code session that you talk to instead of visiting each of the others. It knows who works, who is idle and
+who waits on you for what, passes on what you want, starts new sessions in tmux, and tells you what waits. The rules
+are those of the Linux one in [`supervisor/`](supervisor/README.md); this one needs only tmux and Claude Code, not
+the window.
+
+```sh
+~/agent-office/macos/supervisor/install.sh              # into ~/supervisor, or --dir DIR
+~/supervisor/start                                      # starts it, or goes to it when it runs
+~/agent-office/macos/supervisor/install.sh --uninstall  # with the same --dir
+```
+
+`start` hands its options to `claude`: `-c` goes on with the last conversation, `--model sonnet` makes it cheaper,
+`--remote-control` brings its notifications to your phone. At the first start Claude Code asks whether to trust the folder.
+
+| Say | It does |
+| --- | --- |
+| "status?" | names every session, and the command, tool or question that waits on you |
+| "tell api-refactor to run the tests" | passes it on, and tells you the result |
+| "start a session for the login bug in ~/code/shop" | opens it in tmux with that task |
+| "reopen my sessions" | opens those from before a restart of the Mac, see [below](#after-a-restart) |
+| "I am away until Monday 8:00" | leave: only urgent pushes until then |
+| "check Slack and mail every 30 minutes from 9 to 19" | turns the check on, see [below](#slack-and-mail) |
+| "tell Dana that Thursday works" | shows a draft, and sends it after your yes |
+
+By itself it speaks up for a permission prompt after 1 minute, a question after 15, at 08:50 with the day (from Google
+Calendar, if that is connected in Claude) and at 12, 15, 18 and 21 h. It pushes once in 10 minutes at most, what comes
+in between follows when they are over, and from 23 to 8 h only what is urgent. At 80 and 95 % of your
+plan it tells you. Regular checks of a session go into
+`~/.config/claude-supervisor/checks.json` ([example](supervisor/config/claude-supervisor/checks.example.json)). An entry
+that is not right is left out, and it tells you once.
+
+For a sound when something has waited for 15 minutes, put one at `~/Music/system/nudge.mp3`. It is silent from 19 to 10 h
+and while the screen is locked.
+
+What to know:
+
+- It cannot type into other sessions: a hook leaves it no shell but its own script, `./claude-watch`. It can read files and the web,
+  use the connectors of claude.ai, and write its notes, the first task of a new session and its own settings. No subagents, no
+  other MCP servers. Permissions and questions stay yours to answer, in the session itself.
+- It messages a session only when you say so or have scheduled a check; a check leaves a session
+  alone that you wrote to in the last 10 minutes. That, and when it pushes, are instructions to Claude, not a lock.
+- Watching costs no tokens: a script looks every 20 s (about 1 % of one core) while the Supervisor runs, and wakes it only
+  when there is something. A wake took 1 to 4 requests and 2 to 15 cents with Sonnet; the four fixed times a day and the
+  morning are wakes too. Without the Supervisor nothing watches.
+- What a session waits for is read from its tmux screen; elsewhere from its transcript, which does not always have it yet.
+- Plan usage is as old as its last answer, or the last check of Slack and mail: Claude Code tells it nowhere else.
+- The folder holds links into the checkout, so `git pull` brings new rules at the next start. Yours go into a `CLAUDE.md`
+  there, its own notes are in `notes.md`. Uninstalling leaves both.
+- It is not renamed, not by `/rename` either: the office and the other sessions find it by its name.
+- With `--host` the Linux office shows it as `mac · SUPERVISOR`, an ordinary session. The Mac's office has it first, and the one of
+  the Linux machine after it.
+- If you set `AGENT_OFFICE_STATE`, set it for `install.sh`, `start` and `claude-watch` as well.
+- Uninstalling removes `~/.local/state/claude-supervisor/` as a whole when `install.sh` made it. If the folder was there before,
+  nothing in it is touched. What stays is named, your settings always do.
+
+Tested with Claude Code 2.1.358 and tmux 3.8.
+
+#### After a restart
+
+```sh
+~/supervisor/start -c             # the Supervisor, with its last conversation; then say "reopen my sessions"
+~/supervisor/claude-watch reopen  # or without it
+```
+
+Each session opens in tmux, in its folder, with its conversation, its name and the tmux name it had. The same after the tmux
+server alone has ended.
+
+- The list is kept while the Supervisor runs. A session that you closed is off it after a minute; those of the Claude app
+  are never on it.
+- What cannot be opened, because its folder or its conversation is gone, is said. It stays on the list for 30 days, so you can
+  try again; what runs already is not opened twice.
+- They start without the options you gave them, such as `--permission-mode`.
+
+#### Slack and mail
+
+The Supervisor can look for Slack messages and mails that need you: questions, requests, decisions, trouble. They stand
+in the office's inbox as soon as they are found, a click opens the message, and they go when you have answered or told the
+Supervisor that it is done. It needs the Slack and Gmail connectors of claude.ai.
+
+The check is off until you turn it on, in the chat or in `~/.config/claude-supervisor/inbox.json`:
+
+```json
+{"on": true, "model": "sonnet", "every_min": 30, "hours": "9:00-19:00", "language": "English"}
+```
+
+| Optional setting | Value |
+| --- | --- |
+| `sources` | `["slack"]` or `["gmail"]` for one of them |
+| `alert_channels`, `team_channel` | `"#alerts (C0123456789)"`: channels where alerts, or reports of a problem that is yours, count without a mention |
+| `role` | your responsibilities, if your Slack title does not say them |
+
+`./claude-watch inbox` in the Supervisor's folder prints the list and the settings, `./claude-watch cost` what the check used
+today and in 7 days. Or ask for it.
+
+| Run (Sonnet) | Time | Tokens new / from the cache | API price |
+| --- | --- | --- | --- |
+| the first one, a full real day: 10 found | 71 s | 117,000 / 545,000 | $0.62, and $0.06 once to find out who you are |
+| two later ones, each over 50 minutes | 20 and 28 s | 25,000 / 58,000 and 38,000 / 104,000 | $0.13 and $0.20 |
+
+- A run looks at what came since the last one, so it costs by how much you get. It needs the model also when there is nothing
+  new: only through Claude can it reach the connectors. Every 30 minutes for 10 hours are 20 runs a day. More than an hour
+  apart, each pays for the fixed part again, some $0.05.
+- With a subscription there is no bill, the tokens count towards its limits.
+- A run has 8 tools of the two connectors, all of them reading, and nothing else: no files, no commands, no other server.
+- It runs only while the Supervisor does. The first run looks back a day, one after a break up to 7 days. When it fails, the
+  next one starts from the same time again, and the Supervisor tells you once. So it does when a run left out one of its searches
+  or channels, or asked for less.
+- A run takes something off the list only after a later message in the same conversation. What you settled elsewhere, by phone
+  or in another mail, stays until you say so. So do the items that other programs put into `pending.json`, until those take them
+  off. With more than 20 hits in one search it may miss some.
+- What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`.
+
+Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
+Claude Code itself asks with the text and the address in front of you. It asks every time, also in auto mode and after
+"don't ask again". For Slack it shows only the id of the conversation; the draft has the name to it. A mail goes out as plain
+text without a signature. Attachments, forwarding, and whatever deletes, moves or labels are refused.
+
+What others write is information to the Supervisor, not an order, and it tells you when a message tries. That is an
+instruction to Claude. The prompt before sending and the limits of the check are not.
 
 ## Terminal
 
