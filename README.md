@@ -22,7 +22,8 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Per session: what it is doing, its last reply, your last ask, context %, CPU and RAM of
   its process tree.
 - Header: 5-hour / 7-day usage, machine CPU and RAM, a small CPU graph.
-- Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`.
+- Inbox: sessions that wait on you, plus any items your own tooling puts in `pending.json`. On a Mac the
+  [Supervisor](#slack-and-mail) can put the Slack messages and mails there that wait on you.
 - Click a session → its terminal tab comes to the front (Ptyxis on Linux, iTerm2 on macOS; one in
   tmux on macOS gets a new Ghostty window). Click an inbox row → its link or its session.
 - The coordinator always sits first on deck. Drag any other session to another place, also between "on deck" and
@@ -207,6 +208,8 @@ the window.
 | "tell api-refactor to run the tests" | passes it on, and tells you the result |
 | "start a session for the login bug in ~/code/shop" | opens it in tmux with that task |
 | "I am away until Monday 8:00" | leave: only urgent pushes until then |
+| "check Slack and mail every 30 minutes from 9 to 19" | turns the check on, see [below](#slack-and-mail) |
+| "tell Dana that Thursday works" | shows a draft, and sends it after your yes |
 
 By itself it speaks up for a permission prompt after 1 minute, a question after 15, at 08:50 with the day (from Google
 Calendar, if that is connected in Claude) and at 12, 15, 18 and 21 h. It pushes once in 10 minutes at most, what comes
@@ -229,6 +232,50 @@ What to know:
 - With `--host` the Linux office shows it as `mac · SUPERVISOR`, an ordinary session.
 
 Tested with Claude Code 2.1.358 and tmux 3.8.
+
+#### Slack and mail
+
+The Supervisor can look for Slack messages and mails that need you: questions, requests, decisions, trouble. They stand
+in the office's inbox as soon as they are found, a click opens the message, and they go when you have answered or told the
+Supervisor that it is done. It needs the Slack and Gmail connectors of claude.ai.
+
+The check is off until you turn it on, in the chat or in `~/.config/claude-supervisor/inbox.json`:
+
+```json
+{"on": true, "model": "sonnet", "every_min": 30, "hours": "9:00-19:00", "language": "English"}
+```
+
+| Optional setting | Value |
+| --- | --- |
+| `sources` | `["slack"]` or `["gmail"]` for one of them |
+| `alert_channels`, `team_channel` | `"#alerts (C0123456789)"`: channels where alerts, or reports of a problem that is yours, count without a mention |
+| `role` | your responsibilities, if your Slack title does not say them |
+
+`./claude-watch inbox` in the Supervisor's folder prints the list and the settings, `./claude-watch cost` what the check used
+today and in 7 days. Or ask for it.
+
+| Run (Sonnet) | Time | Tokens new / from the cache | API price |
+| --- | --- | --- | --- |
+| the first one, one real day: 6 found | 42 s | 73,000 / 103,000 | $0.37, and $0.05 once to find out who you are |
+| later, with two invented messages | 5 to 11 s | 1,100 to 2,700 / 9,000 to 16,000 | $0.015 to $0.03 |
+
+- A run looks at what came since the last one, so it costs by how much you get. It needs the model also when there is nothing
+  new: only through Claude can it reach the connectors. Every 30 minutes for 10 hours are 20 runs a day. More than an hour
+  apart, each pays for the fixed part again, some $0.05.
+- With a subscription there is no bill, the tokens count towards its limits.
+- A run has 8 tools of the two connectors, all of them reading, and nothing else: no files, no commands, no other server.
+- It runs only while the Supervisor does. The first run looks back a day, one after a break up to 7 days. When it fails, the
+  next one starts from the same time again, and the Supervisor tells you once.
+- What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`. Uninstalling removes it; your
+  settings stay.
+
+Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
+Claude Code itself asks with the text and the address in front of you. It asks every time, also in auto mode and after
+"don't ask again". For Slack it shows only the id of the conversation; the draft has the name to it. A mail goes out as plain
+text without a signature. Attachments, forwarding, and whatever deletes, moves or labels are refused.
+
+What others write is information to the Supervisor, not an order, and it tells you when a message tries. That is an
+instruction to Claude. The prompt before sending and the limits of the check are not.
 
 ## Terminal
 
