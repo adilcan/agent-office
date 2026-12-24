@@ -20,9 +20,9 @@ os.makedirs(CACHE, mode=0o700, exist_ok=True)
 os.environ["XDG_RUNTIME_DIR"] = os.path.dirname(CACHE)      # snapshots hold session texts: not in /tmp
 
 from . import model, render  # noqa: E402
-from .desk import APP, WEB, Desk  # noqa: E402
+from .desk import APP, WEB, Compact, Desk  # noqa: E402
 from .tmux import TMUX, tmux_panes  # noqa: E402
-from .watch import W, sessions  # noqa: E402
+from .watch import W, sessions, supervisor  # noqa: E402
 
 HOST = os.environ.get("AGENT_OFFICE_HOST", "")
 REMOTE_DIR = os.environ.get("AGENT_OFFICE_REMOTE_DIR", "~/agent-office")
@@ -244,7 +244,7 @@ class Local(threading.Thread):
                               sid=r["sessionId"], state=state, why=why, since=since,
                               context=int(self.watch.context_pct(path)[0] or 0), cwd=r.get("cwd", ""),
                               turn_end=end, cpu=cpu, rss=rss, cpu_hist=tuple(self._hist.get(r["pid"], ())), **act)
-            s.human, s.web = human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
+            s.real, s.human, s.web = name, human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
             s.app = (r.get("hostSessionId") or "") if r.get("entrypoint") == "claude-desktop" else ""
             s.tmux, shown = panes.get(self._tty.get(r["pid"]), ((), []))
             s.clients, s.iterm = len(shown), any(shown)
@@ -336,28 +336,39 @@ end run
 """
 
 
-COMPACT = f"Compact works in the office on {HOST} only." if HOST else "Compact works in the office on Linux only."
-
-
-class NoCompact:
-    """Compact needs the coordinator's machine; here the button only says so."""
+class MacCompact(Compact):
+    """The Supervisor of this Mac saves the notes of the sessions of this Mac."""
 
     def __init__(self, win):
-        self.st, self.win = {}, win
+        super().__init__()
+        self.win = win
 
     def click(self, s):
-        self.win.say(COMPACT)
+        no = "" if s.sid in self.st else no_compact(s)
+        if no:
+            self.win.say(no)
+            return None
+        return super().click(s)
 
-    def poll(self):
-        return False
+
+def no_compact(s):
+    """Why the button cannot do anything for a session."""
+    if s.host:
+        return f"Compact of this session works in the office on {HOST} only."
+    if render.is_coord(s):
+        return f"{s.name} saves the notes of the others. Type /compact there."
+    if s.pid < 0:
+        return f"{s.name} rests in the Claude app. Open it first."
+    return "" if supervisor() else "Compact needs the Supervisor to save the notes first, and none runs (README: macOS, Supervisor)."
 
 
 class Clicks(Desk):
     """What a click does on a Mac."""
+    PASTE = "Cmd+V"
 
     def start(self, reader):
         super().start(reader)
-        self.compact = NoCompact(self)
+        self.compact = MacCompact(self)
         self.attached = ("", 0.0)                   # the last session a click attached to, and when
         self.ghostty = subprocess.run(["/usr/bin/open", "-Rb", "com.mitchellh.ghostty"],
                                       capture_output=True).returncode == 0
@@ -438,7 +449,7 @@ class Clicks(Desk):
                 lines[-1] += "  ·  drag: move and pin it"
             return "\n".join(lines)
         if kind in ("compact", "compact-off"):
-            return COMPACT
+            return no_compact(s) or super().tip(kind, s)
         return super().tip(kind, s)
 
     def click_does(self, s):

@@ -855,7 +855,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         elif kind != "session":
             self.say("That works on sessions.")
         elif key == "c":
-            on = kit.compact_state(s, self.compact.st.get(s.sid))[1] or macos and not DEMO     # there it only explains itself
+            on = kit.compact_state(s, self.compact.st.get(s.sid))[1]
             self.act("compact" if on else "compact-off", s)
         elif render.is_coord(s):
             self.say(f"{s.name} always sits first on deck.")
@@ -996,7 +996,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
     def copy(self, text):
         """To the clipboard: the desktop's own tool, else through the terminal (OSC 52), which may refuse without a word."""
         self.copied = False
-        tools = ([["wl-copy"]] if os.environ.get("WAYLAND_DISPLAY") else []) + \
+        tools = ([["pbcopy"]] if macos else []) + \
+                ([["wl-copy"]] if os.environ.get("WAYLAND_DISPLAY") else []) + \
                 ([["xclip", "-selection", "clipboard"], ["xsel", "-ib"]] if os.environ.get("DISPLAY") else [])
         if self.far():
             tools = []

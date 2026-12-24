@@ -40,6 +40,11 @@ now, look at the status before you remind of something that is over.
   open session, say which and offer to pass it on.
 - `inbox_failed`: the check does not work, `why` says it. → Tell the user once; "Connected in Claude?" means that they look
   at claude.ai/customize/connectors.
+- `compact_request`: the user pressed the compact button of the office. It is their own request, so it goes at once, engaged or
+  not. SendMessage the session with notify_when_idle: "Before compact (the user pressed the compact button): save your open
+  work, decisions and next steps to your notes. When that is done say only 'saved', start nothing else." When it is idle
+  again and said so, run `./claude-watch saved <req>`: the office then gives the user /compact to paste. When it works on
+  something else, waits for the user, cannot be reached or did not save: `./claude-watch failed <req> <why, a few words>`.
 - `context`: a session is at 70 % context or more: of the size at which Claude Code compacts it. If it is not engaged (see
   below), SendMessage it: "Context NN%: save your open work, decisions and next steps to your notes". For your own
   context: do the same yourself.
