@@ -39,6 +39,7 @@ SERVERS = {"slack": "https://*.slack.com/*", "gmail": "https://gmail*.googleapis
 PERMALINK = re.compile(r"(https://[\w.-]+\.slack\.com)/archives/(\w+)/p(\d{10})(\d{6})\b(?:\?\S*?thread_ts=(\d+\.\d+))?")
 ID = "^([CDG][A-Z0-9]+:[0-9]+\\.[0-9]+|[0-9A-Za-z]+:[0-9A-Za-z]+)$"        # of a Slack message, of a mail
 NAMES = {"slack": "Slack", "gmail": "Gmail"}
+BY = "claude-watch check"               # stands in every row of pending.json that a run has made
 TO_YOU, MENTIONS, MAILS = "messages to you", "mentions of you", "the inbox"
 PLAIN = ("channel_id", "sort", "sort_dir", "view", "response_format", "include_context", "include_bots", "max_context_length",
          "includeTrash")                # arguments that make no search find less
@@ -302,17 +303,16 @@ def sent(mail):
 
 
 def began(row):
-    """Since when a row waits that a run has made, see entry(). None: it is another program's, and no run touches it."""
-    with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError, OverflowError):
-        conversation, _, message = row["id"].partition(":")
-        if message and row.get("ref") == {"slack": row["id"], "gmail": conversation}.get(row.get("kind")):
-            return time.mktime(time.strptime(row.get("since"), "%Y-%m-%dT%H:%M:%S"))
+    """Since when a row waits that a run has made. None: it is another program's, or changed so that it says no time. No run touches it."""
+    with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+        if row.get("by") == BY and ":" in row["id"]:
+            return datetime.fromisoformat(row["since"]).timestamp()
 
 
 def moved(row, shown):
     """Whether something came later than this row of a run in its conversation. Without that no run takes it off or replaces it."""
     conversation, _, own = row["id"].partition(":")
-    return any(at and int(at) > began(row) for m, (at, _) in shown.get((row["kind"], conversation), {}).items() if m != own)
+    return any(at and int(at) > began(row) for m, (at, _) in shown.get((str(row.get("kind")), conversation), {}).items() if m != own)
 
 
 def workspace(told):
@@ -392,7 +392,7 @@ def run(s):
             bad.append("It named a message that Slack or Gmail did not show it.")
         log(start, out, failed=bad)
         if "findings" in res:
-            rows, ids = {i["id"]: i for i in before if moved(i, shown)}, {f"{c}:{m}" for (_, c), there in shown.items() for m in there}
+            rows, ids = {i["id"] for i in before if moved(i, shown)}, {f"{c}:{m}" for (_, c), there in shown.items() for m in there}
             res.update(findings=list({f["id"]: f for f in found if f}.values()),
                        inspected_ids=[i for i in res.get("inspected_ids") or [] if i in ids],
                        resolved=[r for r in res.get("resolved") or [] if r["id"] in rows])
@@ -437,10 +437,9 @@ def publish(before, shown, old):
 
     def edit(rows):
         for new in map(entry, found):                   # it takes the place of the mails before it, not that of a later one
-            same = [r for r in rows if r.get("ref") == new["ref"]]
-            old = [r for r in same if began(r) and r["id"] != new["id"] and moved(r, shown)]
+            old = [r for r in rows if began(r) and r.get("ref") == new["ref"] and r["id"] != new["id"] and moved(r, shown)]
             rows = [r for r in rows if r not in old]
-            if not any(r.get("id") == new["id"] or (began(r) > began(new) if began(r) else not old) for r in same if r not in old):
+            if not any(r.get("ref") == new["ref"] and (r.get("id") == new["id"] or (began(r) > began(new) if began(r) else not old)) for r in rows):
                 rows.append(new)
         return [r for r in rows if not (began(r) and r["id"] in gone)]
 
@@ -462,7 +461,7 @@ def publish(before, shown, old):
 def entry(f):
     """A finding as a row of the inbox (README: pending.json). ref is what the next runs read again."""
     return {"id": f["id"], "kind": f["source"], "ref": f["id"] if f["source"] == "slack" else f["id"].partition(":")[0], "who": f["from"],
-            "where": f["where"], "what": f["summary"], "since": f["when"], "link": f["link"]}
+            "where": f["where"], "what": f["summary"], "since": f["when"], "link": f["link"], "by": BY}
 
 
 # ---------------------------------------------------------------- the list
