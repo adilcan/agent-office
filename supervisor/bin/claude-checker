@@ -124,14 +124,14 @@ def save(path, data):
     os.replace(tmp, path)
 
 
-def ask(prompt):
+def ask(prompt, schema):
     cmd = ["claude", "-p", "--model", "sonnet", "--no-session-persistence", "--tools", "ToolSearch",
            "--permission-mode", "dontAsk", "--allowedTools", *READ_TOOLS, "--disallowedTools", *DENY,
            # no hooks: a PreToolUse LLM permission classifier sometimes answers "ask" on these read-only Slack reads, and in
            # dontAsk mode an ask is a deny (mention search + alert channel reads were blocked). The read-only
            # allowlist + write-tool denylist above already bound what this run can do.
            "--settings", '{"disableAllHooks": true}',
-           "--json-schema", open(SCHEMA).read(), "--output-format", "json", prompt]
+           "--json-schema", schema, "--output-format", "json", prompt]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=DIR)
     return json.loads(p.stdout)
 
@@ -156,8 +156,9 @@ def main():
                            day=(datetime.fromtimestamp(since) - timedelta(days=1)).strftime("%Y-%m-%d"),
                            sessions=json.dumps(sessions, ensure_ascii=False), seen=json.dumps(seen[-200:]),
                            pending=json.dumps(open_items, ensure_ascii=False))
+    schema = open(SCHEMA).read()
     try:
-        out = ask(prompt)
+        out = ask(prompt, schema)
     except Exception as e:
         print(f"checker failed: {e!r}", file=sys.stderr)
         sys.exit(1)

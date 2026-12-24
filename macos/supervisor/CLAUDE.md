@@ -37,7 +37,7 @@ now, look at the status before you remind of something that is over.
   → Tell the user here which session waits and for what, and push. Never answer for them.
 - `held`: the 10 min are over for which you held a push back (see Notifications). → Look at the status, and push in one what
   still waits and was not pushed yet; nothing left → no push.
-- `finding`: Slack messages and mails that the check found; they are on the list already. For each one run `./claude-watch human
+- `finding`: a Slack message or mail that the check found; it is on the list already. For each one run `./claude-watch human
   <its time> <person or keyword>`: when the user already gave it to a session, take it off the list and say nothing.
   → Tell the user the others here, who wants what, one line each, `urgent` first, and push. When one clearly belongs to an
   open session, say which and offer to pass it on.
