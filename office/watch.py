@@ -177,7 +177,16 @@ def calm(f, otherwise):
     return g
 
 
-W.load, W.save, W.transcript, W.tail_entries = read, save, calm(W.transcript, None), calm(W.tail_entries, [])
+def tail(*a, plain=W.tail_entries):
+    """A message of another session has isMeta, like the notes of Claude Code itself, and W.last_turn skips those: its question
+    to that session would be one to the user."""
+    found = plain(*a)
+    for d in filter(calm(lambda d: d["origin"]["kind"] == "peer", False), found):
+        d["isMeta"] = False
+    return found
+
+
+W.load, W.save, W.transcript, W.tail_entries = read, save, calm(W.transcript, None), calm(tail, [])
 W.last_turn, W.activity = calm(W.last_turn, (0.0, False, 0.0, "")), calm(W.activity, {})
 W.remote_rows = lambda *a: []           # other machines report to a Linux office only
 
@@ -511,7 +520,9 @@ def report():
         elif r.get("asks_you"):
             what = f"WAITS for the user since {when(r['end_ts'])}, question: {r.get('last_reply')}"
         elif r["status"] == "idle":
-            what = f"idle since {when(max(r['human_ts'], r['end_ts']))}, last reply: {r.get('last_reply') or '-'}"
+            peer = re.match("from (.+?): ", r.get("last_ask") or "")        # see W.activity
+            what = (f"idle since {when(max(r['human_ts'], r['end_ts']))}, last reply{f', to session {peer[1]}' if peer else ''}: "
+                    f"{r.get('last_reply') or '-'}")
         else:
             what = f"works, {r.get('doing') or r.get('last_ask') or '-'}"
         if r["status"] == "idle" and r.get("waitingFor"):
