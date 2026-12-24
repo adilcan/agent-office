@@ -222,7 +222,8 @@ By itself it speaks up for a permission prompt after 1 minute, a question after 
 Calendar, if that is connected in Claude) and at 12, 15, 18 and 21 h. It pushes once in 10 minutes at most, what comes
 in between follows when they are over, and from 23 to 8 h only what is urgent. At 70 % context it has a session save its
 notes, at 80 and 95 % of your plan it tells you. Regular checks of a session go into
-`~/.config/claude-supervisor/checks.json` ([example](supervisor/config/claude-supervisor/checks.example.json)).
+`~/.config/claude-supervisor/checks.json` ([example](supervisor/config/claude-supervisor/checks.example.json)). An entry
+that is not right is left out, and it tells you once.
 
 For a sound when something has waited for 15 minutes, put one at `~/Music/system/nudge.mp3`. It is silent from 19 to 10 h
 and while the screen is locked.

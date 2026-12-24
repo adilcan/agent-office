@@ -60,6 +60,7 @@ MOST = 8000                             # characters for one wake: Claude Code c
 QUIET = os.path.join(W.HOME, ".config", "claude-supervisor", "quiet.json")
 LATER = os.path.join(W.STATE, "later.json")
 HANDED = os.path.join(W.STATE, "handed.json")           # the events of the last wake, until they have arrived
+SEEN = W.SEEN
 # All that the Supervisor can use, see guard(): of the tools, of its shell, and of the MCP servers those that do not run on this Mac
 TOOLS = ("Bash", "Read", "Grep", "Glob", "Write", "Edit", "ListAgents", "SendMessage", "PushNotification", "ToolSearch",
          "AskUserQuestion", "WebFetch", "WebSearch")
@@ -73,17 +74,86 @@ AUTO = 400_000                          # where Claude Code compacts by itself, 
 FULL = {}                               # transcript -> (its state, how full the context is)
 
 
+# ---------------------------------------------------------------- odd files: left out, and the rest goes on
+def read(path, default, plain=W.load):
+    """Instead of W.load: a file that holds something else than it should counts as one that cannot be read."""
+    if path == W.CHECKS:
+        return checks()[0]
+    d = plain(path, default)
+    if default is not None and not isinstance(d, (int, float) if isinstance(default, int) else type(default)):
+        return default
+    if path == W.PENDING and d:
+        d["items"] = [i for i in d.get("items") or [] if isinstance(i, dict)]
+    return d
+
+
+def own(path, kind):
+    """A file that the user keeps, and what is not right in it: they are told, see scan()."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return (d, []) if isinstance(d, kind) else (kind(), ["not " + ("a list [...]" if kind is list else "an object {...}")])
+    except FileNotFoundError:
+        return kind(), []
+    except (OSError, ValueError) as e:
+        return kind(), [str(e)]
+
+
+def quiet():
+    """The leave: until when, and what may be pushed meanwhile."""
+    q, why = own(QUIET, dict)
+    try:
+        return datetime.fromisoformat(q["until"]).timestamp() if q else 0, q, why
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 0, q, [f"until: {q.get('until')!r} is no time like 2026-01-05T08:00"]
+
+
+def checks():
+    """The scheduled checks of the sessions."""
+    rows, why = own(W.CHECKS, list)
+    good, never = [], time.struct_time((0, 0, 0, -1, 0, 0, 0, 0, 0))
+    for c in rows:
+        try:
+            W.check_slot(c, never)
+            c["session"].lower()
+            good.append(c)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            why.append(f"{json.dumps(c, ensure_ascii=False)[:150]}: {e!r}; hours are like \"8-22\" or [9, 14]")
+    return good, why
+
+
+def calm(f, otherwise):
+    """For what is read out of the files of one session."""
+    @functools.wraps(f)
+    def g(*a):
+        try:
+            return f(*a)
+        except Exception:
+            return otherwise
+    return g
+
+
+W.load, W.last_turn, W.activity = read, calm(W.last_turn, (0.0, False, 0.0, "")), calm(W.activity, {})
+
+
 # ---------------------------------------------------------------- the sessions
+FIELDS = {"pid": int, "sessionId": str, "name": str, "cwd": str, "status": str, "waitingFor": str,
+          "startedAt": (int, float), "statusUpdatedAt": (int, float)}
+
+
 def sessions():
     """What Claude Code itself keeps about its running sessions."""
     rows = []
     for p in glob.glob(os.path.join(W.HOME, ".claude", "sessions", "*.json")):
-        r = W.load(p, None)
-        if not r or r.get("kind") != "interactive" or (r.get("startedAt") or 1e15) / 1000 < booted()[1]:
+        r = W.load(p, {})
+        if r.get("kind") != "interactive" or not r.get("pid") or not r.get("sessionId") or \
+                any(r.get(k) is not None and not isinstance(r[k], t) for k, t in FIELDS.items()):
+            continue
+        if (r.get("startedAt") or 1e15) / 1000 < booted()[1]:
             continue                    # from before a restart: its pid is another program's by now
         try:
-            os.kill(int(r["pid"]), 0)
-        except (OSError, KeyError, ValueError):
+            os.kill(r["pid"], 0)
+        except (OSError, OverflowError):
             continue
         rows.append(r)
     return rows
@@ -163,6 +233,9 @@ def open_call(sid):
     return one_line(label if not cmd or label.endswith(cmd) else f"{label} · {cmd}")
 
 
+open_call = calm(open_call, "")
+
+
 def one_line(text, limit=300):
     """W._clean for a command: with its * and >, and a long path in it is no secret."""
     text = " ".join(text.split())
@@ -232,7 +305,7 @@ def compacts_at(model, used):
     return size if used <= size < window else window            # beyond it: this session has more room than that
 
 
-W.context_pct = context_pct
+W.context_pct = calm(context_pct, (None, 0))
 
 
 def plan(**said):
@@ -298,17 +371,26 @@ def alone(name):
 
 
 def scan():
+    """All or nothing: what counts as told is marked in a copy, and that takes effect when the events are in the log."""
     from office import reopen
     with alone("scan.lock"):
-        # Claude Code knows since when a session waits. Seen from here only, a second prompt right after the
-        # first would be the same one, and those from before the start would be new.
-        seen = W.load(W.SEEN, {})
-        since = seen.setdefault("first_wait", {})
-        since.update({r["sessionId"]: r["statusUpdatedAt"] / 1000 for r in sessions()
-                      if r.get("status") == "waiting" and r.get("statusUpdatedAt")})
-        W.save(W.SEEN, seen)
-        plan()
-        W.scan()
+        W.SEEN = SEEN + ".new"
+        try:
+            # Claude Code knows since when a session waits. Seen from here only, a second prompt right after the
+            # first would be the same one, and those from before the start would be new.
+            seen = W.load(SEEN, {})
+            since = seen.setdefault("first_wait", {})
+            since.update({r["sessionId"]: r["statusUpdatedAt"] / 1000 for r in sessions()
+                          if r.get("status") == "waiting" and r.get("statusUpdatedAt")})
+            W.save(W.SEEN, seen)
+            plan()
+            W.scan()
+            os.replace(W.SEEN, SEEN)
+        finally:
+            W.SEEN = SEEN
+        for path, why in ((QUIET, quiet()[2]), (W.CHECKS, checks()[1])):
+            if why:
+                event("not_right", f"not_right:{path}:{os.path.getmtime(path)}", file=path, why="; ".join(why)[:900])
         reopen.record(PANES)
         due = W.load(LATER, 0)
         if due and due <= time.time():
@@ -316,9 +398,31 @@ def scan():
             os.remove(LATER)
 
 
+def log():
+    return [e for e in W.read_events() if isinstance(e, dict) and e.get("key")]
+
+
+def write(events):
+    with open(W.EVENTS + ".tmp", "w") as f:
+        f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in events)
+    os.replace(W.EVENTS + ".tmp", W.EVENTS)
+
+
+def append(events):
+    """Instead of W._append_and_trim: all of them or none, and none twice, for a scan that broke off after this."""
+    old = log()
+    known = {e["key"] for e in old}
+    new = [{**e, "delivered": False} for e in events if e["key"] not in known]
+    if new:
+        write((old + new)[-500:])
+
+
+W._append_and_trim = append
+
+
 def event(kind, key, **more):
     with W.Lock():
-        W._append_and_trim([{"type": kind, **more, "ts": time.time(), "time": when(time.time()), "key": key}])
+        append([{"type": kind, **more, "ts": time.time(), "time": when(time.time()), "key": key}])
 
 
 def when(ts):
@@ -328,12 +432,8 @@ def when(ts):
 
 def pushes():
     """The time, and what the hour and the user's leave say about push notifications."""
-    q, hour = W.load(QUIET, {}), time.localtime().tm_hour
-    try:
-        away = datetime.fromisoformat(str(q.get("until"))).timestamp() > time.time()
-    except ValueError:
-        away = False
-    rule = (f"leave until {q['until']}, push only: {q.get('push_only') or 'what is urgent'}" if away else
+    (until, q, _), hour = quiet(), time.localtime().tm_hour
+    rule = (f"leave until {q['until']}, push only: {q.get('push_only') or 'what is urgent'}" if until > time.time() else
             "quiet hours, push only what is urgent" if hour >= 23 or hour < 8 else "push allowed")
     return f"{time.strftime('%A %Y-%m-%d %H:%M')}, {rule}"
 
@@ -403,26 +503,35 @@ def wait():
                     with contextlib.suppress(OSError):
                         os.kill(int(pid), signal.SIGTERM)
                 nap(0.1 if of == str(claude) else 2)            # another Supervisor's: until that one ends
+        if ended:                       # before its turn came: the file is another one's
+            return
         f.truncate(0)
         f.write(f"{os.getpid()} {claude}")
         f.flush()
-        while not ended:
-            nap(min(EVERY, W.load(W.STATUS, {}).get("updated", 0) + EVERY - time.time()))
-            if not ended:
-                try:
-                    scan()
-                    inbox.begin(claude)
-                except Exception:       # one odd file must not end the watching; "status" stumbles over it too, and says so
-                    nap(EVERY)
-            if not ended and hand_over(hook.get("transcript_path") or "", claude):
-                sys.exit(2)
+        failed = 0
+        while not ended:                # only with its session: nothing that goes wrong in a look ends it
+            try:
+                nap(EVERY if failed else min(EVERY, W.load(W.STATUS, {}).get("updated", 0) + EVERY - time.time()))
+                if ended:
+                    return
+                scan()
+                inbox.begin(claude)
+                failed = 0
+            except Exception as e:
+                failed += 1
+                if failed == 3:
+                    with contextlib.suppress(Exception):
+                        event("watch_failed", f"watch_failed:{time.strftime('%F')}:{e!r}", why=repr(e))
+            with contextlib.suppress(Exception):
+                if hand_over(hook.get("transcript_path") or "", claude):
+                    sys.exit(2)
 
 
 def hand_over(transcript, claude):
     """Prints the new events. They count as delivered once the session's transcript has them, not before: a wake can
     get lost with its session, or because Claude Code found that there were too many."""
     with W.Lock():
-        events, last = W.read_events(), W.load(HANDED, None)
+        events, last = log(), W.load(HANDED, {})
         if last:
             got = arrived(last)
             works = any(r["pid"] == claude and r.get("status") not in ("idle", "shell") for r in sessions())
@@ -430,13 +539,13 @@ def hand_over(transcript, claude):
                 return False
             for e in events:
                 e["delivered"] = bool(e.get("delivered") or got and e["key"] in last["keys"])
-            with open(W.EVENTS + ".tmp", "w") as f:
-                f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in events)
-            os.replace(W.EVENTS + ".tmp", W.EVENTS)
+            write(events)
             os.remove(HANDED)
         lines, keys = [f"claude-watch {time.time():.3f}: {pushes()}"], []
         for e in events:
             line = json.dumps({k: v for k, v in e.items() if k != "delivered"}, ensure_ascii=False)
+            if len(line) > MOST - 500:
+                line = line[:MOST - 500] + " … cut here, ./claude-watch events has all of it"
             if not e.get("delivered") and (not keys or len(line) + sum(map(len, lines)) < MOST):
                 lines.append(line)
                 keys.append(e["key"])
