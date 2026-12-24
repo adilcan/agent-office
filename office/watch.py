@@ -19,6 +19,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import shutil
 import signal
@@ -46,7 +47,7 @@ def load(name):
 
 W = load("claude-watch")
 W.PINNED = W.MEMORY_IDX = ""            # no tabs to restore here, and no notes that all sessions share
-W.nudge = lambda keys: None
+W.PLAYER = ["/usr/bin/afplay"]
 
 EVERY = 20                              # seconds between two scans, as the timer on Linux has it
 ARRIVES_S = 60                          # what woke the Supervisor is in its transcript by then, or never got there
@@ -249,6 +250,26 @@ def statusline():
             f.seek(0)
             os.dup2(f.fileno(), 0)
         os.execv("/bin/sh", ["/bin/sh", "-c", own])
+
+
+# ---------------------------------------------------------------- the sound
+def nudge(keys, play=W.nudge):
+    """The user's own file decides: without one, nothing plays."""
+    if os.path.exists(W.NUDGE_SOUND):
+        play(keys)
+
+
+def screen_locked():
+    """Also when another user is in front of the screen, or when it cannot be told."""
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, timeout=5).stdout
+        me = [u for u in plistlib.loads(out)["IOConsoleUsers"] if u.get("kCGSSessionUserIDKey") == os.getuid()]
+        return not me or not me[0].get("kCGSSessionOnConsoleKey") or bool(me[0].get("CGSSessionScreenIsLocked"))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return True
+
+
+W.nudge, W.screen_locked = nudge, screen_locked
 
 
 # ---------------------------------------------------------------- looking
