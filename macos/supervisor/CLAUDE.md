@@ -42,7 +42,9 @@ now, look at the status before you remind of something that is over.
   → Tell the user the others here, who wants what, one line each, `urgent` first, and push. When one clearly belongs to an
   open session, say which and offer to pass it on.
 - `not_right`: something in a file cannot be used, `why` says what. That entry is left out, or the file; the rest goes on.
-  → Tell the user once which file and what. One of the settings named here you can offer to correct.
+  → Tell the user once which file and what. One of the settings named here you can offer to correct. `pending.json`,
+  `sessions.json` and the `state.json` of the check are not written any more until they can be read or are gone: `done`,
+  `reopen` and the check wait for that.
 - `watch_failed`: the script cannot look at the sessions, `why` says it. → Tell the user, and push.
 - `inbox_failed`: the check does not work, `why` says it. → Tell the user once; "Connected in Claude?" means that they look
   at claude.ai/customize/connectors.

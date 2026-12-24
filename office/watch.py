@@ -75,7 +75,8 @@ UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "at
 WHERE, PANES = {}, {}                   # pid -> where it runs, and its place in tmux, from the last look
 WINDOWS = ("five_hour", "seven_day")    # of the plan
 AUTO = 400_000                          # where Claude Code compacts by itself, on a model with a window of a million
-OTHERS = ("USAGE", "PENDING", "REQS", "INBOX", "CHECKS")       # in W: what other programs write or the user keeps
+W.OPEN = os.path.join(W.STATE, "sessions.json")          # for office/reopen.py
+OTHERS = ("USAGE", "PENDING", "REQS", "INBOX", "CHECKS", "OPEN")       # in W: what a look can do without
 LAST = [""]                             # the file that was read last
 FULL = {}                               # transcript -> (its state, how full the context is)
 
@@ -132,8 +133,31 @@ def due_ones(rows):
     return good
 
 
+class Unreadable(ValueError):
+    pass
+
+
+def strict(path, default, fits):
+    """For a file that is changed and written back and that nothing makes anew: it is empty only when there is none."""
+    LAST[0] = path
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if fits(d):
+            return d
+        why = "it has another form"
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as e:
+        why = e
+    raise Unreadable(f"{path} cannot be read, so nothing in it is changed: {why}")
+
+
 def read(path, default, plain=W.load):
     LAST[0] = path
+    if path == W.PENDING:
+        return strict(path, default, lambda d: isinstance(d, dict) and isinstance(d.get("items", []), list) and
+                      all(isinstance(i, dict) for i in d.get("items", [])))
     return kept(path, due_ones, default) if path == W.CHECKS else plain(path, default)
 
 
@@ -747,6 +771,13 @@ def run(path):
 
 
 def main():
+    try:
+        command()
+    except Unreadable as e:
+        sys.exit(str(e))
+
+
+def command():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     ours = {"status": status, "scan": lambda: sys.exit("; ".join(look()) or None), "wait": wait, "guard": guard, "new": new,
             "later": later, "statusline": statusline}
@@ -772,4 +803,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    from office import watch            # as the other modules have it: once in this process, with its errors and paths
+    watch.main()

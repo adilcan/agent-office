@@ -10,14 +10,19 @@ import subprocess
 import time
 
 from .tmux import TMUX
-from .watch import W, alone, booted, claude_path, sessions, tmux_name
+from .watch import W, again, alone, booted, claude_path, sessions, strict, tmux_name
 
-OPEN = os.path.join(W.STATE, "sessions.json")
 CLOSED_S = 60                           # missing for so long: closed, not just started again
 KEEP_S = 30 * 86400                     # Claude Code deletes a conversation then
 STARTS_S = 15                           # after the one before: what is not there by then asks something first
 
 
+def known():
+    parts = {"sid", "name", "cwd", "tmux", "server", "boot", "seen"}
+    return strict(W.OPEN, [], lambda d: isinstance(d, list) and all(isinstance(e, dict) and e.keys() >= parts for e in d))
+
+
+@again
 def record(panes):
     """After a scan; panes: pid -> its place in tmux. The Supervisor is not in the list, its `start` is for that, nor what the Claude app keeps itself."""
     rows = {r["sid"]: r for r in W.load(W.STATUS, {}).get("sessions", [])
@@ -27,7 +32,7 @@ def record(panes):
         out = subprocess.run([TMUX, "-u", "-S", sock, "list-panes", "-a", "-F", "#{pane_id} #{pid} #{session_name}"],
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout
         servers[sock] = {pane: (int(pid), name) for pane, pid, name in (line.split(" ", 2) for line in out.splitlines())}
-    for e in W.load(OPEN, []) + [{"sid": sid} for sid in rows]:
+    for e in known() + [{"sid": sid} for sid in rows]:
         r = rows.pop(e["sid"], None)
         if r:
             sock, pane = (panes.get(r["pid"]) or ("", ""))[:2]
@@ -39,7 +44,7 @@ def record(panes):
         elif len(e) == 1 or now - e["seen"] > (CLOSED_S if stands(e) else KEEP_S):
             continue
         kept.append(e)
-    W.save(OPEN, kept)
+    W.save(W.OPEN, kept)
 
 
 def stands(e):
@@ -54,7 +59,7 @@ def stands(e):
 
 
 def lost():
-    return [e for e in W.load(OPEN, []) if not stands(e)]
+    return [e for e in known() if not stands(e)]
 
 
 def running():

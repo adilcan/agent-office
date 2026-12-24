@@ -20,7 +20,7 @@ import threading
 import time
 from datetime import datetime
 
-from .watch import HERE, WINDOWS, W, again, alone, claude_path, event, load, plan, when
+from .watch import HERE, WINDOWS, Unreadable, W, alone, claude_path, event, load, plan, strict, when
 
 C = load("claude-checker")
 C.LOOK_BACK = 7 * 86400                 # the Mac sleeps, and nobody checks on a weekend
@@ -123,6 +123,8 @@ def check(claude):
         threading.Thread(target=leash, args=(claude,), daemon=True).start()
         try:
             why = run(s)
+        except Unreadable as e:
+            why = str(e)
         except Exception as e:                          # nobody sees its output: it must not end without a word
             why = repr(e)
         if why:
@@ -281,6 +283,8 @@ def run(s):
     """Returns why it failed, or None."""
     tmp, bad, before = os.path.join(C.DIR, "run"), [], items()
     known = {i.get("id") for i in before}               # breaks here if the list is not right, before it costs something
+    old = strict(SEEN, {"last_ok": time.time() - FIRST, "seen": []}, lambda d: isinstance(d, dict) and isinstance(d.get("seen"), list) and
+                 isinstance(d.get("last_ok"), (int, float)))
     shutil.rmtree(tmp, ignore_errors=True)              # of one that was stopped
     try:
         me = who(s)
@@ -321,7 +325,6 @@ def run(s):
         return out
 
     # claude-checker does the rest, on copies
-    old = W.load(SEEN, None) or {"last_ok": time.time() - FIRST}
     C.CSTATE, C.PENDING, C.RESOLVED, C.INBOX, C.RUNS = (os.path.join(tmp, n) for n in ("state.json", "list.json", "resolved", "inbox", "runs"))
     os.mkdir(tmp)
     C.save(C.CSTATE, old)
@@ -381,16 +384,20 @@ def change(edit):
 
 def done(ids):
     """The user took care of these, or does not want them. The next runs know them and do not bring them back."""
-    known = {i.get("id"): i for i in items()}
-    change(lambda rows: [r for r in rows if r.get("id") not in ids])
+    off = {}
+
+    def edit(rows):
+        off.update({r["id"]: r for r in rows if r.get("id") in ids})
+        return [r for r in rows if r.get("id") not in ids]
+
+    change(edit)
     for i in ids:
-        print(f"{i}: " + ("off the list" if i in known else "not on the list"))
-        if i in known:
+        print(f"{i}: " + ("off the list" if i in off else "not on the list"))
+        if i in off:
             with open(RESOLVED, "a") as f:
-                f.write(json.dumps({"ts": int(time.time()), "id": i, "what": known[i].get("what"), "how": "Supervisor"}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"ts": int(time.time()), "id": i, "what": off[i].get("what"), "how": "Supervisor"}, ensure_ascii=False) + "\n")
 
 
-@again
 def report():
     try:
         s = settings()
@@ -402,7 +409,11 @@ def report():
     f = W.load(FAILED, None)
     if s and f:
         lines.append(f"It fails since {when(f['since'])}: {f['why']}")
-    return "\n".join(lines + ([json.dumps(i, ensure_ascii=False) for i in items()] or ["The list is empty."]))
+    try:
+        lines += [json.dumps(i, ensure_ascii=False) for i in items()] or ["The list is empty."]
+    except Unreadable as e:
+        lines.append(str(e))
+    return "\n".join(lines)
 
 
 def cost():
