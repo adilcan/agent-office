@@ -233,7 +233,7 @@ class Local(threading.Thread):
         panes = tmux_panes()
         rows = []
         for r in regs:
-            status = {"shell": "busy"}.get(r.get("status"), r.get("status") or "idle")
+            status = {"shell": "idle"}.get(r.get("status"), r.get("status") or "idle")      # its turn is over, a command of it runs on
             path = self.watch.transcript(r["sessionId"])
             human, end, asks, act = self.texts(path, status) if path else (0.0, 0.0, False, {})
             changed = float(r.get("statusUpdatedAt") or 0) / 1000
@@ -253,6 +253,7 @@ class Local(threading.Thread):
             s.real, s.human, s.web = name, human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
             s.pin = f"{LABEL} · {name}"
             s.app = (r.get("hostSessionId") or "") if r.get("entrypoint") == "claude-desktop" else ""
+            s.command = r.get("status") == "shell"
             s.tmux, shown = panes.get(self._tty.get(r["pid"]), ((), []))
             s.clients, s.iterm = len(shown), any(shown)
             rows.append(s)
@@ -439,6 +440,8 @@ class Clicks(Desk):
             if not self.private:
                 lines += [f"{k}: {v}" for k, v in (("doing", s.doing), ("last reply", s.last_reply),
                                                    ("you asked", s.last_ask)) if v]
+            if s.command:
+                lines.append("a background command of it still runs")
             if s.clients:
                 lines.append(f"tmux: attached in {s.clients} terminal{'s' if s.clients > 1 else ''}")
             lines.append(f"click: {self.click_does(s)}")
