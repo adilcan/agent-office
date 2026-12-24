@@ -65,6 +65,11 @@ while True:
 """
 
 
+def short(name):
+    """A session named by the time, 2026-01-31_0930_login-bug, shows as its topic. It is found by its real name."""
+    return re.sub(r"^\d{4}-\d\d-\d\d_\d{4}_(?=.)", "", name)
+
+
 class Remote(threading.Thread):
     """Keeps the ssh stream open; self.last = (received at, dict). local: whose sessions to report, or None."""
 
@@ -82,11 +87,8 @@ class Remote(threading.Thread):
         """This Mac's sessions, when something changed and every 20 s as a sign of life."""
         if not self.local:
             return
-        rows = [dict(dataclasses.asdict(s), host=LABEL, url=s.web, human_ts=s.human, cpu=round(s.cpu), cpu_hist=[],
-                     rss=s.rss >> 24 << 24) for s in self.local.rows]
-        for r in rows:
-            if not r["name"].startswith(f"{LABEL} · "):      # our Supervisor is not the coordinator there
-                r["name"] = f"{LABEL} · {r['name']}"
+        rows = [dict(dataclasses.asdict(s), name=f"{LABEL} · {s.real}", host=LABEL, url=s.web, human_ts=s.human,
+                     cpu=round(s.cpu), cpu_hist=[], rss=s.rss >> 24 << 24) for s in self.local.rows]
         if rows != self.sent or time.time() - self.sent_at > 20:
             self.proc.stdin.write(json.dumps({"updated": time.time(), "sessions": rows}) + "\n")
             self.proc.stdin.flush()
@@ -210,12 +212,13 @@ class Local(threading.Thread):
             human, end, asks, act = self.texts(path, "idle") if path else (0.0, 0.0, False, {})
             asks = asks and time.time() - end < 86400        # an old question is not waiting any more
             last = max(human, end) or float(r.get("lastActivityAt") or 0) / 1000
-            s = model.Session(name=f"{LABEL} · " + (r.get("title") or sid[:8]), pid=-zlib.crc32(sid.encode()), sid=sid,
+            name = r.get("title") or sid[:8]
+            s = model.Session(name=f"{LABEL} · {short(name)}", pid=-zlib.crc32(sid.encode()), sid=sid,
                               state="waiting" if asks else "idle", why="question" if asks else "",
                               since=end if asks else last, context=int(self.watch.context_pct(path)[0] or 0),
                               cwd=r.get("cwd", ""), turn_end=end, **act)
             ids = r.get("bridgeSessionIds") or []
-            s.human, s.app, s.web = human, r["sessionId"], WEB + ids[-1] if ids else ""
+            s.real, s.human, s.app, s.web = name, human, r["sessionId"], WEB + ids[-1] if ids else ""
             rows.append(s)
         return rows
 
@@ -240,7 +243,7 @@ class Local(threading.Thread):
                 since = max(human, end) or changed
             cpu, rss = self._use.get(r["pid"], (0.0, 0))
             name = r.get("name") or r["sessionId"][:8]
-            s = model.Session(name=name if name.upper() == model.COORDINATOR else f"{LABEL} · {name}", pid=r["pid"],
+            s = model.Session(name=name if name.upper() == model.COORDINATOR else f"{LABEL} · {short(name)}", pid=r["pid"],
                               sid=r["sessionId"], state=state, why=why, since=since,
                               context=int(self.watch.context_pct(path)[0] or 0), cwd=r.get("cwd", ""),
                               turn_end=end, cpu=cpu, rss=rss, cpu_hist=tuple(self._hist.get(r["pid"], ())), **act)
@@ -289,7 +292,7 @@ class Reader:
             if now - at < GONE_AFTER:
                 for r in rows:
                     s = model.Session(**r)
-                    s.host, s.app = HOST, ""
+                    s.real, s.name, s.host, s.app = s.name, short(s.name), HOST, ""
                     s.url = APP + bridge[s.sid] if bridge.get(s.sid) else ""
                     off.sessions.append(s)
                 off.items = model.waiting(off.sessions) + [model.Item(**i) for i in items]

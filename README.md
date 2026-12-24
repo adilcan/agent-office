@@ -178,6 +178,8 @@ What to know:
 - Only the tmux server that a plain `tmux` command talks to is looked at, and the one the office itself was
   started in, if any. A session that iTerm2 shows through its
   own tmux mode (`tmux -CC`) is left to iTerm2.
+- A session with a date and time in front, `2026-01-31_0930_login-bug`, shows as `login-bug`. Everything else, the Linux
+  machine too, knows it by its whole name.
 - The compact button works for the Mac's own sessions, while its [Supervisor](#supervisor) runs.
 - Context % is of the size at which Claude Code compacts: on models with a million tokens that is 400,000, or what you
   set with `/autocompact`. It does not see `--autocompact` or a variable of one shell, and shows 0 % where it cannot tell
