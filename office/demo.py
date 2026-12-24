@@ -5,7 +5,7 @@ import random
 import datetime as dt
 import time
 
-from .model import HIST, HIST_SESSION, RES_EVERY, Item, Office, Session
+from .model import HIST, HIST_SESSION, RES_EVERY, Item, Office, Session, waiting
 
 # name, state, why, minutes in that state, context %, doing, your last ask, its last reply
 CAST = [
@@ -82,11 +82,7 @@ class Reader:
                 turn_end=since, last_ask=ask, last_reply=reply, doing=doing if state != "idle" else "",
                 doing_ts=self.t0 - 95 if state == "busy" else 0.0, todo=todo, todo_done=done, todo_total=total,
                 cpu=self.phist[i][-1], rss=self.rss[i], cpu_hist=tuple(self.phist[i])))
-        for s in off.sessions:
-            if s.state == "waiting":
-                off.items.append(Item(f"session-{s.pid}", "session", s.name,
-                                      "needs approval" if s.why == "approval" else "asked you a question",
-                                      str(s.since), session_pid=s.pid))
+        off.items = waiting(off.sessions)
         if not self.calm:
             off.items += [Item(i, kind, who, what, str(self.t0 - ago)) for i, kind, who, what, ago in ITEMS]
         return off

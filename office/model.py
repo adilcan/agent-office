@@ -55,6 +55,8 @@ class Session:
     cpu_hist: tuple = ()       # its last cpu samples, oldest first (one per RES_EVERY s)
     host: str = ""             # set: it runs on that other machine
     url: str = ""              # its Remote Control page
+    # not annotated on purpose: no dataclass field, so asdict() keeps it from an older checkout elsewhere
+    clients = 0                # terminals attached to its tmux session (mac.py, tui.py)
 
 
 @dataclass
@@ -65,7 +67,8 @@ class Item:
     what: str
     since: str = ""
     link: str = ""
-    session_pid: int = 0       # kind == session: click focuses that tab
+    session_pid: int = 0       # kind == session; read by an older mac.py on the other end
+    session = None             # the one of this row, for a click; not annotated, like Session.clients
 
 
 @dataclass
@@ -165,6 +168,18 @@ def remote_sessions(now, fresh=60):
     return out
 
 
+def waiting(sessions):
+    """The inbox rows of those that wait on you."""
+    rows = []
+    for s in sessions:
+        if s.state == "waiting":
+            rows.append(Item(id=f"session-{s.sid or s.pid}", kind="session", who=s.name,
+                             what="needs approval" if s.why == "approval" else "asked you a question",
+                             since=str(s.since), session_pid=s.pid))
+            rows[-1].session = s
+    return rows
+
+
 class Reader:
     """Keeps a little memory between polls (hud token counters, first-seen-waiting)."""
 
@@ -214,11 +229,7 @@ class Reader:
         off.sys_cpu, (off.mem_total, off.mem_used) = self._res["sys"]
 
         off.sessions += remote_sessions(now)
-        for s in off.sessions:
-            if s.state == "waiting":
-                off.items.append(Item(id=f"session-{s.pid}", kind="session", who=s.name,
-                                      what="needs approval" if s.why == "approval" else "asked you a question",
-                                      since=str(s.since), session_pid=s.pid))
+        off.items = waiting(off.sessions)           # these first: mac.py counts on it
         pj = _json(PENDING)
         off.pending_ok = isinstance(pj, dict)
         for it in (pj or {}).get("items") or []:

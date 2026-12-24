@@ -124,7 +124,10 @@ class Orbital:
         render.bar(cr, bx, y + 13, 40, 5, s.context, render.level(s.context, 50, 70), segs=8)
         text(cr, f"{s.context}%", bx + 45, y + 9, 7.5, TXT, mono=True)
         pinned = s.sid in L.pinned
-        nw, _ = text(cr, s.name, tx, y + 6, 10.5, "#d5def0", True, width=bx - tx - 10 - (17 if pinned else 0))
+        nw, _ = text(cr, s.name, tx, y + 6, 10.5, "#d5def0", True,
+                     width=bx - tx - 10 - (17 if pinned else 0) - (17 if s.clients else 0))
+        if s.clients:
+            render.draw_screen(cr, tx + nw + (23 if pinned else 6), y + 8, 1.6, CYAN)
         if pinned:
             render.draw_pin(cr, tx + nw + 6, y + 8, 1.6, render.AMBER)
             hits.append(("pin", s, (tx + nw + 2, y + 3, 17, 20)))

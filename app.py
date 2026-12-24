@@ -15,7 +15,6 @@ Keys:   Ctrl+H hide/show the activity texts (screen sharing)
         which chooses the characters too: Claudes or the original critters.
         The looks live in office/themes/; the choices are kept in settings.json.
 """
-import json
 import os
 import signal
 import sys
@@ -34,20 +33,12 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from office import pins, render, themes  # noqa: E402
+from office import render, themes  # noqa: E402
 from office import demo  # noqa: E402
-from office.model import REQUESTS, Reader  # noqa: E402
+from office.desk import DEMO, FRAME_MS, HOLDS, POLL_MS, Desk, bot_desktop, claude_link, save_conf  # noqa: E402
+from office.model import Reader  # noqa: E402
 
 APP_ID = "io.github.adilcan.AgentOffice"
-DEMO = "--demo" in sys.argv[1:] or bool(os.environ.get("AGENT_OFFICE_DEMO"))   # made-up office, reads nothing
-CONF = os.environ.get("AGENT_OFFICE_CONF") or os.path.expanduser("~/.config/agent-office/settings.json")
-POLL_MS, FRAME_MS = 2000, 200
-MAJOR_S = 8.0                   # how long the bot's "WE MAJOR" banner shows
-MAJOR_EVERY_S = 5 * 60          # it shows this often, on the clock (:00, :05, ...), read or not -- and when the inbox empties
-ARM_S, WAIT_S, ERROR_S, READY_S = 5, 15 * 60, 90, 60 * 60
-TOAST_S = 15
-DRAG_PX = 8                     # the pointer moved this far with the button down: a drag, not a click
-HOLDS = ("session", "pin", "compact", "compact-off")     # hit areas that belong to a session
 
 
 # The title bar, 26 px instead of the theme's 47: small buttons, no minimum height. The last two
@@ -73,140 +64,13 @@ def desktop_app(name):
         return Gio.DesktopAppInfo.new(name)
 
 
-def load_conf():
-    try:
-        with open(CONF) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def save_conf(conf):
-    os.makedirs(os.path.dirname(CONF), exist_ok=True)
-    tmp = CONF + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(conf, f)
-    os.replace(tmp, CONF)
-
-
-def write_json(path, data):
-    d, base = os.path.split(path)
-    tmp = os.path.join(d, f".{base}.tmp")          # the coordinator only looks at *.json
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
-
-
-class Compact:
-    """compact requests, keyed by sid. phase: armed -> wait -> ready|error -> (done)."""
-
-    def __init__(self):
-        self.st = {}
-        self.restore()
-
-    def restore(self):
-        try:
-            names = os.listdir(REQUESTS)
-        except OSError:
-            return
-        now = time.time()
-        for n in names:
-            if not n.endswith(".json") or n.startswith("."):
-                continue
-            ts = n[:-5]
-            if any(os.path.exists(os.path.join(REQUESTS, ts + e)) for e in (".done", ".expired")):
-                continue
-            try:
-                with open(os.path.join(REQUESTS, n)) as f:
-                    req = json.load(f)
-                if req.get("action") == "compact" and now - float(req["ts"]) < READY_S:
-                    self.st[req["sid"]] = {"phase": "wait", "ts": ts, "name": req["session"],
-                                           "pid": req["pid"], "t": float(req["ts"])}
-            except (OSError, ValueError, KeyError):
-                continue
-
-    def click(self, s):
-        """Returns 'handoff' when the saved request should be handed to the user now."""
-        c = self.st.get(s.sid)
-        now = time.time()
-        if c is None:
-            self.st[s.sid] = {"phase": "armed", "t": now, "name": s.name, "pid": s.pid}
-        elif c["phase"] == "armed":
-            ts = f"{now:.3f}"
-            os.makedirs(REQUESTS, exist_ok=True)
-            write_json(os.path.join(REQUESTS, ts + ".json"),
-                       {"action": "compact", "session": s.name, "sid": s.sid, "pid": s.pid, "ts": float(ts)})
-            c.update(phase="wait", ts=ts, t=now)
-        elif c["phase"] == "ready":
-            return "handoff"
-        elif c["phase"] == "error":
-            self.finish(s.sid, ".done")
-        return None
-
-    def finish(self, sid, ext):
-        c = self.st.pop(sid, None)
-        if c and c.get("ts"):
-            try:
-                write_json(os.path.join(REQUESTS, c["ts"] + ext), {"ts": time.time()})
-            except OSError:
-                pass
-
-    def poll(self):
-        """True when any phase changed."""
-        now, changed = time.time(), False
-        for sid, c in list(self.st.items()):
-            ph = c["phase"]
-            if ph == "armed" and now - c["t"] > ARM_S:
-                del self.st[sid]
-                changed = True
-            elif ph == "wait":
-                saved = os.path.join(REQUESTS, c["ts"] + ".saved")
-                if os.path.exists(saved):
-                    try:
-                        with open(saved) as f:
-                            res = json.load(f)
-                    except (OSError, ValueError):
-                        continue                    # half-written; next poll
-                    if res.get("ok"):
-                        c.update(phase="ready", t=now)
-                    else:
-                        c.update(phase="error", t=now, reason=str(res.get("reason") or "failed"))
-                    changed = True
-                elif now - c["t"] > WAIT_S:
-                    self.finish(sid, ".expired")
-                    changed = True
-            elif ph == "error" and now - c["t"] > ERROR_S:
-                self.finish(sid, ".done")
-                changed = True
-            elif ph == "ready" and now - c["t"] > READY_S:
-                self.finish(sid, ".expired")
-                changed = True
-        return changed
-
-
-class OfficeWindow(Gtk.ApplicationWindow):
+class OfficeWindow(Desk, Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Agent Office")
-        self.conf = load_conf()
+        self.start(demo.Reader() if DEMO else Reader())
         self.set_default_size(int(self.conf.get("width", 960)), int(self.conf.get("height", 760)))
         self.set_size_request(380, 300)
-        self.private = bool(self.conf.get("private", False))
         self.theme = themes.get(self.conf.get("theme", themes.DEFAULT))
-        render.set_cast(self.conf.get("cast"))
-        self.reader = demo.Reader() if DEMO else Reader()
-        self.compact = Compact()
-        self.pins = pins.clean(self.conf.get("pins"))
-        self.off = self.read()
-        self.hits, self.L = [], None
-        self.press, self.drag = None, None          # what the button went down on; (session, x, y) while dragged
-        self.menu_sid = None
-        self.cache, self.cache_key = None, None
-        self.hover = None
-        self.toast, self.toast_until = "", 0
-        self.t0 = time.monotonic()
-        self.inbox_prev = len(self.off.items) if self.off.pending_ok else None   # 0 at start: no banner
-        self.major_at = -100.0
-        self.major_mark = int(time.time() // MAJOR_EVERY_S)     # the mark we are in: the banner comes at the next
 
         hb = Gtk.HeaderBar()
         hb.add_css_class("slim")
@@ -221,7 +85,7 @@ class OfficeWindow(Gtk.ApplicationWindow):
             casts.append(label, f"win.cast::{name}")
         places = Gio.Menu()
         places.append("Unpin all sessions", "win.unpin-all")
-        for name, kind, call in (("unpin-all", None, lambda v: self.set_pins([], "All sessions unpinned.")),
+        for name, kind, call in (("unpin-all", None, lambda v: self.unpin_all()),
                                  ("unpin", None, lambda v: self.unpin(self.menu_sid)),
                                  ("pin", GLib.VariantType.new("s"), lambda v: self.pin_from_menu(v.get_string()))):
             act = Gio.SimpleAction.new(name, kind)
@@ -282,51 +146,11 @@ class OfficeWindow(Gtk.ApplicationWindow):
         GLib.timeout_add(FRAME_MS, self.frame)
 
     # ------------------------------------------------------------ data + drawing
-    def read(self):
-        off = self.reader.read()
-        off.pins = self.pins
-        return off
-
-    def poll(self):
-        self.off = self.read()
-        self.compact.poll()
-        if self.off.pending_ok:                     # unreadable pending.json never counts as "zero"
-            n = len(self.off.items)
-            if self.inbox_prev and n == 0:
-                self.major_at = time.monotonic()
-                print(f"WE MAJOR: inbox {self.inbox_prev} -> 0", flush=True)
-            self.inbox_prev = n
-        return True
-
-    def major(self):
-        """Banner strength 0..1 for MAJOR_S after it was triggered, quick fade in/out."""
-        el = time.monotonic() - self.major_at
-        if not 0 <= el < MAJOR_S:
-            return 0.0
-        return max(0.0, min(1.0, el / 0.3, (MAJOR_S - el) / 0.6))
-
     def frame(self):
-        mark = int(time.time() // MAJOR_EVERY_S)    # every 5 min on the clock, whether the inbox was read or not
-        if mark != self.major_mark:
-            self.major_mark = mark
-            self.major_at = time.monotonic()
-            print(f"WE MAJOR: {time.strftime('%H:%M:%S')}", flush=True)
+        self.tick()
         if self.get_mapped() and not self.is_suspended():
             self.area.queue_draw()
         return True
-
-    def static_key(self, w, h, sf):
-        o = self.off
-        toast = self.toast if time.time() < self.toast_until else ""
-        sess = tuple((s.sid, s.name, s.state, s.why, s.context, s.last_ask, s.last_reply, s.doing,
-                      s.todo, s.todo_done, int(s.cpu), s.rss >> 22, int((o.now - s.since) // 60) if s.since else 0,
-                      int((o.now - s.doing_ts) // 60) if s.doing_ts else 0, render.mode_of(s, o.now))
-                     for s in o.sessions)
-        items = tuple((i.id, i.who, i.what, render.since_label(i.since, o.now)) for i in o.items)
-        comp = tuple(sorted((k, v["phase"]) for k, v in self.compact.st.items()))
-        usage = json.dumps(o.usage, sort_keys=True)
-        return (w, h, sf, sess, items, comp, usage, int(o.sys_cpu), o.mem_used >> 26,
-                o.status_age > 180, toast, self.private, json.dumps(o.pins), o.bot_unread, self.theme.NAME, render.CAST)
 
     def on_draw(self, area, cr, w, h):
         self.paint(cr, w, h, self.get_scale_factor())
@@ -370,7 +194,8 @@ class OfficeWindow(Gtk.ApplicationWindow):
             hits = self.theme.draw_static(c, L, self.off, self.compact.st, toast, self.private)
             g = L.g
             self.hits = [(k, o, (x * g, y * g, ww * g, hh * g)) for k, o, (x, y, ww, hh) in hits]
-            self.L, self.cache, self.cache_key = L, surf, key
+            self.L, self.cache, self.cache_key, self.drawn = L, surf, key, self.off
+        self.renew_hits()
 
     def snapshot(self):
         """SIGUSR1: write the current frame to $XDG_RUNTIME_DIR/agent-office/snapshot.png."""
@@ -385,25 +210,10 @@ class OfficeWindow(Gtk.ApplicationWindow):
         surf.write_to_png(os.path.join(d, "snapshot.png"))
         return True
 
-    def hit(self, x, y):
-        if self.drag:                               # nothing else reacts to the pointer meanwhile
-            return None, None
-        for kind, obj, (hx, hy, hw, hh) in self.hits:
-            if hx <= x < hx + hw and hy <= y < hy + hh:
-                return kind, obj
-        return None, None
-
-    def say(self, msg):
-        self.toast, self.toast_until = msg, time.time() + TOAST_S
-        self.area.queue_draw()
-
     def set_private(self, on):
-        self.private = on
+        super().set_private(on)
         if self.eye.get_active() != on:
             self.eye.set_active(on)
-        self.conf["private"] = on
-        save_conf(self.conf)
-        self.area.queue_draw()
 
     def set_theme(self, name, save=True):
         """Switch the look; an unknown name means the default one."""
@@ -416,23 +226,13 @@ class OfficeWindow(Gtk.ApplicationWindow):
         self.area.queue_draw()
 
     def set_cast(self, name, save=True):
-        """Who plays the sessions: the Claudes or the critters; an unknown name means the default."""
-        self.cast_action.set_state(GLib.Variant("s", render.set_cast(name)))
-        self.cache_key = None
-        if save:
-            self.conf["cast"] = render.CAST
-            save_conf(self.conf)
-        self.area.queue_draw()
+        super().set_cast(name, save)
+        self.cast_action.set_state(GLib.Variant("s", render.CAST))
 
     def next_theme(self, step=1):
         names = list(themes.all_themes())
         self.set_theme(names[(names.index(self.theme.NAME) + step) % len(names)])
         self.say(f"Look: {self.theme.LABEL}  (Ctrl+T for the next one)")
-
-    def set_hover(self, sid):
-        if sid != self.hover:
-            self.hover = sid
-            self.area.queue_draw()
 
     # ------------------------------------------------------------ input
     def on_right_press(self, gesture, n, x, y):
@@ -441,13 +241,9 @@ class OfficeWindow(Gtk.ApplicationWindow):
         if kind not in HOLDS or render.is_coord(obj):
             self.get_surface().show_window_menu(gesture.get_current_event())
             return
-        at, _ = pins.spot(self.off, obj.sid) or (pins.DECK, 0)
         menu = Gio.Menu()
-        if obj.sid in pins.owners(self.off):
-            menu.append("Unpin", "win.unpin")
-        else:
-            menu.append("Pin here", f"win.pin::{at}")
-        menu.append(*(("Pin in resting", "win.pin::rest") if at == pins.DECK else ("Pin on deck", "win.pin::deck")))
+        for label, at in self.pin_menu(obj):
+            menu.append(label, f"win.pin::{at}" if at else "win.unpin")
         self.menu_sid = obj.sid
         self.popover.set_menu_model(menu)
         spot = Gdk.Rectangle()
@@ -456,48 +252,22 @@ class OfficeWindow(Gtk.ApplicationWindow):
         self.popover.popup()
 
     def on_drag_begin(self, gesture, x, y):
-        self.drop_drag()
-        self.press = (x, y, *self.hit(x, y))
+        self.press_at(x, y)
 
     def on_drag_update(self, gesture, dx, dy):
-        if not self.press:
-            return
-        x, y, kind, obj = self.press
-        if not self.drag:
-            if kind not in HOLDS or max(abs(dx), abs(dy)) <= DRAG_PX:
-                return
-            if render.is_coord(obj):
-                self.press = None
-                self.say(f"{obj.name} always sits first on deck.")
-                return
-            self.set_hover(obj.sid)
-            self.area.set_cursor_from_name("grabbing")
-        self.drag = (obj, x + dx, y + dy)
-        self.area.queue_draw()
+        self.drag_by(dx, dy)
 
     def on_drag_end(self, gesture, dx, dy):
-        press, drag = self.press, self.drag
-        self.drop_drag()
-        if drag:
-            s, x, y = drag
-            if 0 <= x < self.area.get_width() and 0 <= y < self.area.get_height():      # outside: never mind
-                at, slot, _ = self.target(s, x, y)
-                self.pin(s, at, slot)
-        elif press and max(abs(dx), abs(dy)) <= DRAG_PX:
-            self.act(*press[2:])
+        self.release(dx, dy)
 
-    def drop_drag(self):
-        if self.drag:
-            self.area.set_cursor_from_name(None)
-            self.set_hover(None)
-            self.area.queue_draw()
-        self.press = self.drag = None
+    def inside(self, x, y):
+        return 0 <= x < self.area.get_width() and 0 <= y < self.area.get_height()
 
-    def target(self, s, x, y):
-        """(part, slot, line to show) for s at the pointer, in window pixels."""
-        g = self.L.g
-        at, slot, bar = pins.target(self.theme.places(self.L), s.sid, x / g, y / g)
-        return at, slot, bar and tuple(v * g for v in bar)
+    def redraw(self):
+        self.area.queue_draw()
+
+    def cursor(self, name):
+        self.area.set_cursor_from_name(name)
 
     def draw_drag(self, cr, w, h):
         """The line where the dragged session would go, and its name at the pointer."""
@@ -509,8 +279,7 @@ class OfficeWindow(Gtk.ApplicationWindow):
             cr.move_to(*bar[:2])
             cr.line_to(*bar[2:])
             cr.stroke()
-        place = slot + 1 + (at == pins.DECK and any(render.is_coord(o) for o in self.off.sessions))
-        label = f"{s.name}  →  {'on deck' if at == pins.DECK else 'resting'}, place {place}"
+        label = self.drag_label(s, at, slot)
         tw, th = render.measure(cr, label, 10, True)
         bx, by = max(4, min(x + 14, w - tw - 24)), max(4, min(y + 16, h - th - 16))
         render.rrect(cr, bx, by, tw + 20, th + 12, 5)
@@ -521,71 +290,9 @@ class OfficeWindow(Gtk.ApplicationWindow):
         cr.stroke()
         render.text(cr, label, bx + 10, by + 6, 10, "#eeeeee", True)
 
-    # ------------------------------------------------------------ pins
-    def set_pins(self, new, msg):
-        self.pins = self.off.pins = self.conf["pins"] = new
-        if not DEMO:                                # the demo's sessions are not worth remembering
-            save_conf(self.conf)
-        self.say(msg)
-
-    def pin(self, s, at, slot):
-        self.set_pins(pins.place(self.off, s, at, slot),
-                      f"{s.name} pinned {'on deck' if at == pins.DECK else 'in resting'}. A click on its pin undoes that.")
-
-    def unpin(self, sid):
-        s = next((s for s in self.off.sessions if s.sid == sid), None)
-        if s:
-            self.set_pins(pins.remove(self.off, sid), f"{s.name} unpinned.")
-
-    def pin_from_menu(self, at):
-        """Where it is, or at the top of the other part."""
-        s = next((s for s in self.off.sessions if s.sid == self.menu_sid), None)
-        now = s and pins.spot(self.off, s.sid)
-        if now:
-            self.pin(s, at, now[1] if now[0] == at else 0)
-
     # ------------------------------------------------------------ clicks and keys
-    def act(self, kind, obj):
-        """A click."""
-        if kind == "pin":
-            self.unpin(obj.sid)
-            return
-        if DEMO and kind:
-            self.say("Demo office: nothing to open here.")
-        elif kind == "bot":
-            self.open_bot()
-        elif kind == "session":
-            c = self.compact.st.get(obj.sid)
-            if c and c["phase"] == "ready":
-                self.handoff(obj)
-            else:
-                self.focus(obj.pid, obj.name, obj.state)
-        elif kind == "compact":
-            if self.compact.click(obj) == "handoff":
-                self.handoff(obj)
-            else:
-                c = self.compact.st.get(obj.sid)
-                if c and c["phase"] == "armed":
-                    self.say(f"Compact {obj.name}? Click CONFIRM? within {ARM_S}s.")
-                elif c and c["phase"] == "wait":
-                    self.say(f"Asked the coordinator to save {obj.name}'s notes first…")
-        elif kind == "compact-off":
-            self.say("Compact works on idle sessions only.")
-        elif kind == "item":
-            if obj.link:
-                Gtk.UriLauncher.new(obj.link).launch(self, None, None, None)
-            elif obj.session_pid:
-                s = next((s for s in self.off.sessions if s.pid == obj.session_pid), None)
-                if s:
-                    self.focus(s.pid, s.name, s.state)
-        self.area.queue_draw()
-
     def on_motion(self, ctl, x, y):
-        if self.drag:
-            return
-        kind, obj = self.hit(x, y)
-        self.area.set_cursor_from_name("pointer" if kind and kind != "compact-off" else None)
-        self.set_hover("bot" if kind == "bot" else obj.sid if kind in HOLDS else None)
+        self.point(x, y)
 
     def on_key(self, ctl, keyval, code, state):
         if keyval == Gdk.KEY_Escape and self.drag:
@@ -600,35 +307,10 @@ class OfficeWindow(Gtk.ApplicationWindow):
         return False
 
     def on_tooltip(self, area, x, y, keyboard, tip):
-        kind, obj = self.hit(x, y)
-        if kind == "session":
-            c = self.compact.st.get(obj.sid)
-            extra = ""
-            if c:
-                extra = {"armed": "\nCompact: click CONFIRM? to go ahead",
-                         "wait": "\nCompact: the coordinator is saving its notes",
-                         "ready": "\nCompact: notes saved — click to open the tab with /compact on the clipboard",
-                         "error": f"\nCompact failed: {c.get('reason', '')}"}[c["phase"]]
-            detail = "" if self.private else "\n" + "\n".join(
-                x for x in (obj.doing and f"doing: {obj.doing}", obj.last_reply and f"last reply: {obj.last_reply}",
-                            obj.last_ask and f"you asked: {obj.last_ask}") if x)
-            tip.set_text(f"{obj.name}  ·  pid {obj.pid}{detail}\nclick: "
-                         f"{'open it in the Claude app' if obj.host else 'bring its tab to front'}"
-                         f"{'' if render.is_coord(obj) else '  ·  drag: move and pin it'}{extra}")
-        elif kind == "pin":
-            tip.set_text(f"{obj.name} is pinned here. Click: unpin")
-        elif kind == "bot":
-            tip.set_text(f"{render.BOT_NAME.capitalize()} — a note is waiting for you. Click: open {render.BOT_APP}" if self.off.bot_unread
-                         else f"{render.BOT_NAME.capitalize()} — chilling. Click: open {render.BOT_APP}")
-        elif kind in ("compact", "compact-off"):
-            tip.set_text("Compact: the coordinator first saves this session's open work to memory, then you get\n"
-                         "its tab with /compact on the clipboard (Ctrl+Shift+V, Enter). Idle sessions only.")
-        elif kind == "item":
-            tail = obj.link or ("click: go to the session" if obj.session_pid else "")
-            tip.set_text(f"{obj.who}: {obj.what}\n{tail}".strip())
-        else:
-            return False
-        return True
+        text = self.tip(*self.hit(x, y))
+        if text:
+            tip.set_text(text)
+        return bool(text)
 
     def on_resized(self, *_):
         """Remember the size (debounced) so a restart opens the window the same size."""
@@ -666,20 +348,14 @@ class OfficeWindow(Gtk.ApplicationWindow):
         except Exception:
             return ""
 
-    def focus(self, pid, name, state):
-        s = next((s for s in self.off.sessions if s.host and s.pid == pid and s.name == name), None)
-        if s:                                              # on another machine: over Remote Control
-            if s.url:
-                self.open_remote(s.url)
-            else:
-                self.say(f"{name}: Remote Control is off in this session.")
-            return
-        argv = ["/usr/bin/python3", "-I", os.path.join(HERE, "focus.py"), str(pid), name, state,
-                self.activation_token()]
+    def spawn(self, argv):
         try:
             Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE).wait_async(None, None, None)
         except GLib.Error as e:
             self.say(f"focus failed: {e.message}")
+
+    def open_link(self, url):
+        Gtk.UriLauncher.new(url).launch(self, None, None, None)
 
     def launch_app(self, info, *args):
         """Start a desktop app in a systemd scope of its own: as a plain child of this window it would
@@ -699,14 +375,14 @@ class OfficeWindow(Gtk.ApplicationWindow):
 
     def open_remote(self, url):
         """A session of another machine: in the Claude app, or its web page when the app is missing."""
-        web, info = "https://claude.ai/code/", desktop_app("com.anthropic.Claude.desktop")
-        if info and url.startswith(web + "session_"):
+        mine, info = claude_link(url), desktop_app("com.anthropic.Claude.desktop")
+        if info and mine:
             try:
-                self.launch_app(info, "claude://code/" + url[len(web):])
+                self.launch_app(info, mine)
                 return
             except GLib.Error as e:
                 print(f"claude app: {e.message}", flush=True)
-        Gtk.UriLauncher.new(url).launch(self, None, None, None)
+        self.open_link(url)
 
     def open_bot(self):
         """the bot lives in the ChatGPT app (or AGENT_OFFICE_BOT_APP): launching it again raises the running window
@@ -715,7 +391,7 @@ class OfficeWindow(Gtk.ApplicationWindow):
         if now - getattr(self, "_bot_at", 0) < 2:          # one launch per click, never a burst
             return
         self._bot_at = now
-        name = render.BOT_APP if render.BOT_APP.endswith(".desktop") else render.BOT_APP.lower() + ".desktop"
+        name = bot_desktop()
         info = desktop_app(name)
         if info is None:
             self.say(f"{render.BOT_APP} app not found ({name})")
@@ -725,11 +401,8 @@ class OfficeWindow(Gtk.ApplicationWindow):
         except GLib.Error as e:
             self.say(f"{render.BOT_APP}: {e.message}")
 
-    def handoff(self, s):
-        self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value("/compact"))
-        self.focus(s.pid, s.name, s.state)
-        self.compact.finish(s.sid, ".done")
-        self.say(f"{s.name}: /compact copied — Ctrl+Shift+V, then Enter")
+    def copy(self, text):
+        self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(text))
 
 
 class App(Gtk.Application):
