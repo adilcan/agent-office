@@ -56,7 +56,8 @@ python3 mock.py out.png --demo --theme orbital --cast critters
 drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
 `tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo, and an open tmux session
 beside it, with `office/pane.py`.
-`office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share.
+`office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share. `office/watch.py`
+finds the sessions of a Mac, and watches them for its [Supervisor](#supervisor).
 
 The window does not find the sessions by itself. A status writer puts two JSON files into
 `~/.local/state/claude-supervisor/` (override with `AGENT_OFFICE_STATE`). The one this window was
@@ -183,6 +184,51 @@ What to know:
 - Log and snapshot (`kill -USR1`) are in `~/Library/Caches/agent-office/`.
 
 Tested on macOS 26.6 (Apple silicon) with Homebrew's GTK 4.24; about 10 % of one core and 120 MB while visible.
+
+### Supervisor
+
+One Claude Code session that you talk to instead of visiting each of the others. It knows who works, who is idle and
+who waits on you for what, passes on what you want, starts new sessions in tmux, and tells you what waits. The rules
+are those of the Linux one in [`supervisor/`](supervisor/README.md); this one needs only tmux and Claude Code, not
+the window.
+
+```sh
+~/agent-office/macos/supervisor/install.sh              # into ~/supervisor, or --dir DIR
+~/supervisor/start                                      # starts it, or goes to it when it runs
+~/agent-office/macos/supervisor/install.sh --uninstall  # with the same --dir
+```
+
+`start` hands its options to `claude`: `-c` goes on with the last conversation, `--model sonnet` makes it cheaper,
+`--remote-control` brings its notifications to your phone. At the first start Claude Code asks whether to trust the folder.
+
+| Say | It does |
+| --- | --- |
+| "status?" | names every session, and the command, tool or question that waits on you |
+| "tell api-refactor to run the tests" | passes it on, and tells you the result |
+| "start a session for the login bug in ~/code/shop" | opens it in tmux with that task |
+| "I am away until Monday 8:00" | leave: only urgent pushes until then |
+
+By itself it speaks up for a permission prompt after 1 minute, a question after 15, at 08:50 with the day (from Google
+Calendar, if that is connected in Claude) and at 12, 15, 18 and 21 h. It pushes once in 10 minutes at most, what comes
+in between follows when they are over, and from 23 to 8 h only what is urgent. Regular checks of a session go into
+`~/.config/claude-supervisor/checks.json` ([example](supervisor/config/claude-supervisor/checks.example.json)).
+
+What to know:
+
+- It cannot type into other sessions: a hook refuses every command with tmux, AppleScript or `claude` options in it. That
+  stops Claude, it is not a sandbox. Permissions and questions stay yours to answer, in the session itself.
+- Of its own accord it leaves a session alone that you wrote to in the last 10 minutes. That, and when it pushes, are
+  instructions to Claude, not a lock.
+- Watching costs no tokens: a script looks every 20 s (under 1 % of one core) while the Supervisor runs, and wakes it only
+  when there is something. A wake took 1 to 4 requests and 2 to 15 cents with Sonnet; the four fixed times a day and the
+  morning are wakes too. Without the Supervisor nothing watches.
+- What a session waits for is read from its tmux screen; elsewhere from its transcript, which does not always have it yet.
+- The folder holds links into the checkout, so `git pull` brings new rules at the next start. Yours go into a `CLAUDE.md`
+  there, its own notes are in `notes.md`. Uninstalling leaves both.
+- It is not renamed, not by `/rename` either: the office and the other sessions find it by its name.
+- With `--host` the Linux office shows it as `mac · SUPERVISOR`, an ordinary session.
+
+Tested with Claude Code 2.1.358 and tmux 3.8.
 
 ## Terminal
 

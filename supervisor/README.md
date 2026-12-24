@@ -3,6 +3,7 @@
 > A personal setup, shared as it is: no support, no promise that it fits your machine. It was written for
 > Ubuntu + GNOME on Wayland + the Ptyxis terminal + the claude-hud plugin; everything else needs adapting.
 > It is the status writer behind the [Agent Office](../README.md) window in this repository.
+> On a Mac: [`macos/supervisor`](../README.md#supervisor), which shares `claude-watch` with this one.
 
 This README is written for a Claude Code agent that will install and adapt this on its user's own
 workstation. Read it fully before touching anything. Everything personal has been replaced by
