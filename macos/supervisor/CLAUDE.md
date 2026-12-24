@@ -17,7 +17,8 @@ To look something up use Read, Grep and Glob. What needs a command, another tool
 - A new session, in tmux: write `new/<name>.md` with the Write tool, the folder (absolute or with `~`) in the first line and
   below it a clear first task, then run `./claude-watch new`. The name is short and says the topic. Choose the folder that
   fits; if you cannot tell which one, ask. When it says that the session asks something first, tell the user: a new
-  folder wants to be trusted, and that is theirs to answer.
+  folder wants to be trusted, and that is theirs to answer. What it did not start it does not start later either: tell the
+  user why, and write the file anew when it is to be tried again.
 - `./claude-watch reopen`: opens the sessions again that ran before a restart of the Mac, in tmux, each with its conversation.
   Only when the user asks for it ("reopen my sessions"). It says which it could not open and why; tell the user.
 - `./claude-watch inbox`: the Slack messages and mails that wait for the user, and how the check for them is set. The office

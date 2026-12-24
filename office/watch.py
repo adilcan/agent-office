@@ -649,10 +649,19 @@ def answer(name, **what):
 
 # ---------------------------------------------------------------- new sessions
 def new():
-    """Name, folder and task come in a file: no shell and no tmux reads them, whatever they contain."""
-    files = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "new", "*.md")))
+    """Name, folder and task come in a file: no shell and no tmux reads them, whatever they contain. Each is tried once:
+    one that does not start is not an order any more when the next one comes."""
+    files = sorted(glob.glob(os.path.join(home(), "new", "*.md")))
     for path in files:
-        print(f"{os.path.basename(path)[:-3]}: {start(path)}")
+        tried = path[:-3] + ".tried"
+        os.replace(path, tried)
+        try:
+            said = start(tried)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            said = f"not started, {e}"
+        print(f"{os.path.basename(path)[:-3]}: {said}")
+        if os.path.exists(tried):
+            print(f"  It will not start later by itself. To try again write new/{os.path.basename(path)} anew; what it said is in {tried}")
     if not files:
         print("nothing to start: no new/NAME.md")
 
@@ -660,7 +669,7 @@ def new():
 def order(path):
     with open(path, encoding="utf-8") as f:
         folder, _, task = f.read().partition("\n")
-    return os.path.basename(path)[:-3], os.path.expanduser(folder.strip()), task.strip()
+    return os.path.splitext(os.path.basename(path))[0], os.path.expanduser(folder.strip()), task.strip()
 
 
 def start(path):
