@@ -9,7 +9,9 @@ if ! tmux has-session -t "=SUPERVISOR" 2>/dev/null; then
     echo "SUPERVISOR runs already, but not in this tmux (process $pid)." >&2; exit 1
   fi
   # The rules go in as part of the system prompt, new at every request: so they are those of the checkout, also with -c.
-  tmux new-session -d -s SUPERVISOR -c "${dir//\#/##}/" $claude --name SUPERVISOR --plugin-dir $here/mod --settings $here/settings.json \
+  # --tools: it does not see what the hook would refuse.
+  tmux new-session -d -s SUPERVISOR -c "${dir//\#/##}/" $claude --name SUPERVISOR \
+    --plugin-dir $here/mod --settings $here/settings.json --tools "$($dir/claude-watch tools)" \
     --append-system-prompt-file $here/CLAUDE.md --system-prompt-snapshot off "$@" || exit
 fi
 [[ -n $TMUX ]] && exec tmux switch-client -t "=SUPERVISOR"

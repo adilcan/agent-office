@@ -60,7 +60,12 @@ MOST = 8000                             # characters for one wake: Claude Code c
 QUIET = os.path.join(W.HOME, ".config", "claude-supervisor", "quiet.json")
 LATER = os.path.join(W.STATE, "later.json")
 HANDED = os.path.join(W.STATE, "handed.json")           # the events of the last wake, until they have arrived
-KEYS = re.compile(r"tmux|osascript|TIOCSTI|claude\s+-|\.claude/settings")     # ways to answer for the user in another session
+# All that the Supervisor can use, see guard(): of the tools, of its shell, and of the MCP servers those that do not run on this Mac
+TOOLS = ("Bash", "Read", "Grep", "Glob", "Write", "Edit", "ListAgents", "SendMessage", "PushNotification", "ToolSearch",
+         "AskUserQuestion", "WebFetch", "WebSearch")
+ORDER = re.compile(r"""\./claude-watch( +(status|new|later|inbox|done|cost|reopen|saved|failed|human|events)"""
+                   r"""( +([\w@+:,./-]|"[^"$`\\\n]*"|'[^'\n]*')+)*)?\s*""")
+CONNECTORS = "mcp__claude_ai_"
 UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "attachments", "file_ids")     # see guard()
 WHERE, PANES = {}, {}                   # pid -> where it runs, and its place in tmux, from the last look
 WINDOWS = ("five_hour", "seven_day")    # of the plan
@@ -460,24 +465,41 @@ def arrived(last):
 
 
 def guard():
-    """A hook before every command of the Supervisor, and before it sends a message or a mail."""
+    """A hook before every tool call of the Supervisor. It has no way to type into another session or to give one a
+    permission, because it can run nothing but claude-watch and write nothing that something else runs."""
     call = json.load(sys.stdin)
-    args, no = call.get("tool_input") or {}, ""
-    if not call["tool_name"].startswith("mcp__"):
-        # a deny rule does not look into what a command gets on its stdin
-        if KEYS.search(args.get("command") or ""):
-            no = ("The Supervisor does not type into other sessions, nor give them permissions: that is the user's to do. "
-                  "A new session: ./claude-watch new")
-        elif "claude-supervisor/inbox.json" in (args.get("command") or ""):
-            no = "The settings of the check are changed with the Edit or Write tool only: the user has to see the change."
+    tool, args, no = call["tool_name"], call.get("tool_input") or {}, ""
+    if tool == "Bash":
+        if not ORDER.fullmatch(args.get("command") or ""):
+            no = ("The Supervisor has no shell, only ./claude-watch with one of its commands and plain or quoted words, alone in the "
+                  "call. Look things up with Read, Grep and Glob; what needs a shell is for a session.")
+    elif tool in ("Write", "Edit"):
+        if not may_write(os.path.join(call.get("cwd") or "", args.get("file_path") or "")):
+            no = (f"The Supervisor writes notes.md, new/<name>.md and the three settings in {os.path.dirname(QUIET)} only. "
+                  "Other files are for a session.")
+    elif not tool.startswith(CONNECTORS):
+        if tool not in TOOLS:
+            no = "The Supervisor does not use this tool. What needs it is for a session."
     # Claude Code asks the user and shows them what is sent. It cannot show what is not in the call.
     elif any(args.get(k) for k in UNSEEN):
         no = f"The user would not see in the permission prompt what goes out. Leave out {', '.join(k for k in UNSEEN if args.get(k))}."
-    elif call["tool_name"].endswith("__reply") and not args.get("to"):
+    elif tool.endswith("__reply") and not args.get("to"):
         no = "Say in `to` (and `cc`) who gets it: the user would not see it in the permission prompt."
     if no:
         print(no, file=sys.stderr)
         sys.exit(2)
+
+
+def may_write(path):
+    folder, name = os.path.split(path)
+    folder, here = os.path.realpath(folder), os.path.realpath(home())
+    return (folder == here and name == "notes.md" or folder == os.path.join(here, "new") and name.endswith(".md") or
+            folder == os.path.realpath(os.path.dirname(QUIET)) and name in ("quiet.json", "checks.json", "inbox.json"))
+
+
+def home():
+    """The Supervisor's folder: where the link is that was called."""
+    return os.path.dirname(os.path.abspath(sys.argv[0]))
 
 
 # ---------------------------------------------------------------- the compact button of the office
@@ -583,6 +605,8 @@ def main():
         ours[cmd]()
     elif cmd == "run":
         run(sys.argv[2])
+    elif cmd == "tools":                # for `start`
+        print(",".join(TOOLS))
     elif cmd == "reopen":
         from office import reopen
         reopen.reopen()

@@ -229,8 +229,9 @@ and while the screen is locked.
 
 What to know:
 
-- It cannot type into other sessions: a hook refuses every command with tmux, AppleScript or `claude` options in it. That
-  stops Claude, it is not a sandbox. Permissions and questions stay yours to answer, in the session itself.
+- It cannot type into other sessions: a hook leaves it no shell but its own script, `./claude-watch`. It can read files and the web,
+  use the connectors of claude.ai, and write its notes, the first task of a new session and its own settings. No subagents, no
+  other MCP servers. Permissions and questions stay yours to answer, in the session itself.
 - Of its own accord it leaves a session alone that you wrote to in the last 10 minutes. That, and when it pushes, are
   instructions to Claude, not a lock.
 - Watching costs no tokens: a script looks every 20 s (about 1 % of one core) while the Supervisor runs, and wakes it only
