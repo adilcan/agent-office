@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime
 
-from .watch import HERE, W, alone, claude_path, event, load, when
+from .watch import HERE, WINDOWS, W, alone, claude_path, event, load, plan, when
 
 C = load("claude-checker")
 C.LOOK_BACK = 7 * 86400                 # the Mac sleeps, and nobody checks on a weekend
@@ -156,6 +156,9 @@ def ask(s, prompt, system, schema):
         d = json.loads(line)
         if d.get("type") == "result":
             out = d
+        elif d.get("type") == "rate_limit_event":           # as the Supervisor's status line has it, but newer
+            use = (d.get("rate_limit_info") or {}).get("unifiedWindows") or {}
+            plan(**{w: (round(100 * use[w]["utilization"], 1), use[w]["resetsAt"]) for w in WINDOWS if w in use})
         content = (d.get("message") or {}).get("content")
         for c in content if isinstance(content, list) else []:
             if c.get("type") == "tool_use":

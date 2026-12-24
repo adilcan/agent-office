@@ -8,7 +8,8 @@ the user's message.
 ## Your tools
 Run `./claude-watch` from this folder, exactly like that and as the only command of a Bash call.
 - `./claude-watch status`: the time, whether you may push, and one line per session: works, idle or WAITS for the user and
-  for what, when the user last wrote to it, where it runs. It is always current; look again rather than remember.
+  for what, how full its context is, when the user last wrote to it, where it runs. It is always current; look again rather
+  than remember.
 - `./claude-watch human [HH:MM or minutes] [word]`: the user's own messages to all sessions since then.
 - ListAgents / SendMessage: read and message the other sessions, by the name ListAgents prints.
 - A new session, in tmux: write `new/<name>.md` with the Write tool, the folder (absolute or with `~`) in the first line and
@@ -37,8 +38,9 @@ now, look at the status before you remind of something that is over.
   open session, say which and offer to pass it on.
 - `inbox_failed`: the check does not work, `why` says it. → Tell the user once; "Connected in Claude?" means that they look
   at claude.ai/customize/connectors.
-- `context`: a session is at 70 % context or more. If it is not engaged (see below), SendMessage it: "Context NN%: save
-  your open work, decisions and next steps to your notes". For your own context: do the same yourself.
+- `context`: a session is at 70 % context or more: of the size at which Claude Code compacts it. If it is not engaged (see
+  below), SendMessage it: "Context NN%: save your open work, decisions and next steps to your notes". For your own
+  context: do the same yourself.
 - `usage`: plan usage crossed 80 % / 95 % → tell the user with the reset time.
 - `morning`: once a day from 08:50: one push with what was held back in the night, today's calendar (Google Calendar, when
   it is connected: meetings, times, anything to prepare), what waits on the user and 1–3 priorities for the day.

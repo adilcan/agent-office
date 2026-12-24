@@ -8,7 +8,7 @@ one once. Replaced is only what it has from Linux: how it finds the sessions, an
   claude-watch inbox         the Slack messages and mails that wait for the user, and how the check for them is set
   claude-watch done ID...    takes them off that list
   claude-watch cost          what the check used, today and in 7 days
-  claude-watch wait, guard   hooks of the Supervisor's session, nothing to call by hand
+  claude-watch wait, guard, statusline   Claude Code calls them for the Supervisor's session, nothing to call by hand
   claude-watch human, events, scan   as on Linux
 
 The office takes from here what it needs to find the sessions of a Mac."""
@@ -24,8 +24,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
@@ -58,6 +59,9 @@ HANDED = os.path.join(W.STATE, "handed.json")           # the events of the last
 KEYS = re.compile(r"tmux|osascript|TIOCSTI|claude\s+-|\.claude/settings")     # ways to answer for the user in another session
 UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "attachments", "file_ids")     # see guard()
 WHERE = {}                              # pid -> where it runs, from the last look
+WINDOWS = ("five_hour", "seven_day")    # of the plan
+AUTO = 400_000                          # where Claude Code compacts by itself, on a model with a window of a million
+FULL = {}                               # transcript -> (its state, how full the context is)
 
 
 # ---------------------------------------------------------------- the sessions
@@ -150,6 +154,103 @@ def one_line(text, limit=300):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+# ---------------------------------------------------------------- how full a context is, and the plan
+def context_pct(path, hud=W.context_pct):
+    """In % of the size at which Claude Code compacts the session, as its own status line has it. From claude-hud where
+    that is in use, else from the last answer in the transcript. None: not known, which is better than a wrong warning."""
+    pct, at = hud(path)
+    try:
+        changed = os.stat(path or "")
+    except OSError:
+        return pct, at
+    if pct is None or at < changed.st_mtime - 300:              # else a cache that nobody writes any more
+        if FULL.get(path, (None,))[0] != changed.st_mtime_ns:
+            FULL[path] = changed.st_mtime_ns, measure(path)
+        pct, at = FULL[path][1], changed.st_mtime
+    return pct, at
+
+
+def measure(path):
+    with open(path, "rb") as f:
+        f.seek(max(0, os.fstat(f.fileno()).st_size - 3_000_000))
+        lines = f.read().splitlines()
+    for line in reversed(lines):
+        if b'"usage"' not in line and b'"compact_boundary"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:                                      # cut off by the seek, or being written
+            continue
+        m = d.get("message") or {}
+        if d.get("isSidechain"):                                # a subagent has a context of its own
+            continue
+        if d.get("subtype") == "compact_boundary":
+            return None
+        if d.get("type") == "assistant" and m.get("usage"):
+            used = sum(m["usage"].get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            if used:                                            # else a message that Claude Code wrote itself
+                size = compacts_at(m.get("model") or "", used)
+                return size and min(100, 100 * used // size)
+    return None
+
+
+def compacts_at(model, used):
+    """code.claude.com/docs/en/model-config: the window of the model, or less, as the user set it. The models that have a
+    million only as [1m] are not told apart in a transcript: unknown."""
+    m = re.search(r"claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?", model)
+    if not m or m[0] in ("claude-opus-4-6", "claude-sonnet-4-6"):
+        return None
+    conf = W.load(os.path.join(W.HOME, ".claude", "settings.json"), {})
+    env = {**(conf.get("env") or {}), **os.environ}
+    million = (int(m[2]), int(m[3] or 0)) >= {"fable": (0, 0), "opus": (4, 7), "sonnet": (5, 0), "haiku": (5, 5)}[m[1]]
+    window = 1_000_000 if million and env.get("CLAUDE_CODE_DISABLE_1M_CONTEXT") not in ("1", "true") else 200_000
+    if conf.get("autoCompactEnabled") is False:
+        return window
+    own = ((conf.get("modelSettings") or {}).get(m[0]) or {}).get("autoCompactWindow")
+    for size in (env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), own or conf.get("autoCompactWindow"), AUTO):
+        n = re.fullmatch(r"(\d+)([kKmM]?)", str(size or ""))
+        if n:
+            size = int(n[1]) * {"": 1, "k": 1000, "m": 1_000_000}[n[2].lower()]
+            break
+    return size if used <= size < window else window            # beyond it: this session has more room than that
+
+
+W.context_pct = context_pct
+
+
+def plan(**said):
+    """Keeps what Claude Code says about the plan, {window: (used %, when it starts again)}. A window that is over says
+    nothing any more: it leaves the file, before somebody is warned of it."""
+    with alone("usage.lock"):
+        was = W.load(W.USAGE, {})
+        now = {**was, **{w: {"used_percentage": pct, "resets_at": utc(at)} for w, (pct, at) in said.items()}}
+        now = {k: v for k, v in now.items() if k not in WINDOWS or W.parse_ts((v or {}).get("resets_at")) > time.time()}
+        if said:
+            now["updated_at"] = utc(time.time())
+        if now != was:
+            W.save(W.USAGE, now)
+
+
+def utc(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def statusline():
+    """The status line of the Supervisor: Claude Code tells the use of the plan here only. It shows the user's own one."""
+    raw = sys.stdin.read()
+    limits = json.loads(raw).get("rate_limits") or {}
+    said = {w: (limits[w]["used_percentage"], limits[w]["resets_at"]) for w in WINDOWS if limits.get(w)}
+    if said:
+        plan(**said)
+    own = (W.load(os.path.join(W.HOME, ".claude", "settings.json"), {}).get("statusLine") or {}).get("command")
+    if own:
+        with tempfile.TemporaryFile("w+") as f:
+            f.write(raw)
+            f.seek(0)
+            os.dup2(f.fileno(), 0)
+        os.execv("/bin/sh", ["/bin/sh", "-c", own])
+
+
 # ---------------------------------------------------------------- looking
 @contextlib.contextmanager
 def alone(name):
@@ -168,6 +269,7 @@ def scan():
         since.update({r["sessionId"]: r["statusUpdatedAt"] / 1000 for r in sessions()
                       if r.get("status") == "waiting" and r.get("statusUpdatedAt")})
         W.save(W.SEEN, seen)
+        plan()
         W.scan()
         due = W.load(LATER, 0)
         if due and due <= time.time():
@@ -214,7 +316,8 @@ def status():
             what = f"works, {r.get('doing') or r.get('last_ask') or '-'}"
         if r["status"] == "idle" and r.get("waitingFor"):
             what += f" ({r['waitingFor']} still runs)"
-        print(f"{r['name']}: {what}  [user wrote {when(r['human_ts'])}; {r['where']}; {r.get('cwd')}]")
+        full = "" if r["context"] is None else f"context {r['context']} %; "
+        print(f"{r['name']}: {what}  [{full}user wrote {when(r['human_ts'])}; {r['where']}; {r.get('cwd')}]")
     items = len(W.load(W.PENDING, {}).get("items", []))
     if items:
         print(f"Slack and mail: {items} wait for the user, see ./claude-watch inbox")
@@ -397,7 +500,7 @@ def run(path):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    ours = {"status": status, "scan": scan, "wait": wait, "guard": guard, "new": new, "later": later}
+    ours = {"status": status, "scan": scan, "wait": wait, "guard": guard, "new": new, "later": later, "statusline": statusline}
     if cmd in ours:
         ours[cmd]()
     elif cmd == "run":
