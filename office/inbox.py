@@ -43,6 +43,7 @@ BY = "claude-watch check"               # stands in every row of pending.json th
 TO_YOU, MENTIONS, MAILS = "messages to you", "mentions of you", "the inbox"
 PLAIN = ("channel_id", "sort", "sort_dir", "view", "response_format", "include_context", "include_bots", "max_context_length",
          "includeTrash")                # arguments that make no search find less
+CUT = ("Error: result (", "<persisted-output>")          # Claude Code says so in place of an answer that is too large, and it is no error
 UNUSED = ["mcp__*__slack_*_" + x for x in ("list*", "canvas*", "file*", "emojis", "reactions", "members", "channels", "public")] + \
          ["mcp__*mail*__" + x for x in ("list_*", "get_draft", "download_*")]        # they read, but only cost here
 
@@ -58,7 +59,8 @@ On this machine:
   That of a Slack message has the conversation's own id, also for a direct message (D...), never a person's (U...); read a
   conversation by that id too.
 - The two searches in Slack, the reads of the channels named above and the search in Gmail are made in every run, as they stand
-  above: no other words or limits in them. Then fetch the further pages of each until there are none.
+  above: no other words or limits in them. The one in Gmail has view THREAD_VIEW_SUMMARY and pageSize 20, more is too large
+  an answer. Then fetch the further pages of each until there are none.
 - resolved: only after a later message in the item's own conversation, read in this run. What 7 says of a message elsewhere
   does not hold here.
 - People by their name, not by an id: slack_read_user_profile has it when a result does not.
@@ -239,8 +241,9 @@ def unread(s, me, told, since, day):
     looks, missed = {}, []
     for tool, args, texts in told:
         look, less = asked(tool, args, me["slack_id"], since, day)
-        if looks.get(look) != "":                       # one that counts is enough, whatever else was tried
-            looks[look] = "its answer cannot be read" if texts is None else less and f"asked with {', '.join(less)}" or ""
+        why = "its answer cannot be read" if texts is None else less and f"asked with {', '.join(less)}" or ""
+        if not why or look not in looks:                # one that counts is enough; else the first says why, not its further pages
+            looks[look] = why
     for x, needed in (("slack", [TO_YOU, MENTIONS, *s["channels"]]), ("gmail", [MAILS])):
         missed += [f"{NAMES[x]}, {look}" + (f" ({looks[look]})" if look in looks else "")
                    for look in needed if x in s["sources"] and looks.get(look) != ""]
@@ -249,11 +252,13 @@ def unread(s, me, told, since, day):
 
 
 def messages(told, address):
-    """What the tools have shown, from how their results are built: {(source, conversation): {message: (when, link)}}. A call of
-    Gmail with a result that is built otherwise loses its texts: it is as good as failed."""
+    """What the tools have shown, from how their results are built: {(source, conversation): {message: (when, link)}}. A call
+    with a result that was cut, or one of Gmail that is built otherwise, loses its texts: it is as good as failed."""
     shown = collections.defaultdict(dict)
     for n, (tool, args, texts) in enumerate(told):
-        if "slack" not in tool:
+        if any(text.startswith(CUT) for text in texts):
+            told[n] = tool, args, None
+        elif "slack" not in tool:
             try:
                 found = [m for text in texts or [""] for m in mails(json.loads(text))]
             except (ValueError, KeyError, TypeError, AttributeError):
