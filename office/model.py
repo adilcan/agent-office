@@ -185,8 +185,11 @@ def waiting(sessions):
 def pending():
     """The rows of pending.json, and whether it could be read."""
     pj = _json(PENDING)
-    rows = [Item(id=str(it.get("id", "")), kind=str(it.get("kind", "")), who=str(it.get("who", "")), what=str(it.get("what", "")),
-                 since=str(it.get("since", "")), link=str(it.get("link") or "")) for it in (pj or {}).get("items") or []]
+    try:
+        rows = [Item(id=str(it.get("id", "")), kind=str(it.get("kind", "")), who=str(it.get("who", "")), what=str(it.get("what", "")),
+                     since=str(it.get("since", "")), link=str(it.get("link") or "")) for it in (pj or {}).get("items") or []]
+    except (TypeError, AttributeError):             # not what README describes
+        return [], False
     return rows, isinstance(pj, dict)
 
 
