@@ -305,12 +305,11 @@ class Input:
             if self.pasting:                                # nothing of it is a key, however many reads it takes
                 end = self.buf.find(PASTED, at)
                 upto = end if end >= 0 else max(at, len(self.buf) - len(PASTED) + 1)
-                if self.pasted is not None:
-                    self.pasted = self.pasted + self.buf[at:upto] if len(self.pasted) <= PASTE_MAX else None
+                self.pasted = (self.pasted + self.buf[at:upto])[:PASTE_MAX + 1]
                 at = upto
                 if end < 0:
                     break
-                out.append(("paste", self.pasted))
+                out.append(("paste", self.pasted if len(self.pasted) <= PASTE_MAX else None))
                 self.pasting, self.pasted, at = False, "", end + len(PASTED)
             answer = None if self.all(raw) else ANSWER.match(self.buf, at)
             m = answer or TOKENS.match(self.buf, at)
