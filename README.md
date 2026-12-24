@@ -218,9 +218,9 @@ the terminal has 125 columns or more, else as a tab. It is the session itself. A
 Esc, as do pasted text and the mouse. The bright title and border show who has the keys; Ctrl+] or a click changes
 that. Drag the border to resize, click `×` to close; the session keeps running.
 
-- It takes the size of the pane, also in other terminals that show it, until you close it. Otherwise they stay as
-  they are, with the window and the pane they were on. In the tmux window of the office itself nothing is resized;
-  you see the part around the cursor.
+- Its tmux window takes the size of the pane, also in other terminals that show it, until you close it. Otherwise
+  they stay as they are, with the window and the pane they were on. The window of the office itself, and one that you
+  gave a size by hand (`resize-window`), are not resized; you see the part around the cursor.
 - The wheel scrolls back through its output, unless its program uses the mouse. Shift+drag selects text the way
   your terminal does it, across the whole row.
 - Images show in terminals with kitty graphics and its Unicode placeholders (Ghostty, kitty), when the program

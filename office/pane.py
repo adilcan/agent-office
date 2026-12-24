@@ -2,6 +2,7 @@
 emulator. It says that something changed, gives the pane's screen as text with colours, and takes keys, all without
 making tui.py wait. What a session writes is not trusted: of its screen only characters and colours get out of here,
 of the rest only kitty images, put together anew."""
+import contextlib
 import functools
 import os
 import re
@@ -121,8 +122,8 @@ def image(keys):
 # ---------------------------------------------------------------- the pane
 
 class Pane:
-    INFO = ("window_id", "window_active", "pane_width", "pane_height", "pane_dead", "pane_in_mode", "history_size", "alternate_on",
-            "cursor_x", "cursor_y", "cursor_flag", "cursor_shape", "cursor_blinking", "mouse_any_flag", "mouse_button_flag",
+    INFO = ("window_id", "window_width", "window_height", "window-size", "pane_width", "pane_height", "pane_dead",
+            "pane_in_mode", "history_size", "alternate_on", "cursor_x", "cursor_y", "cursor_flag", "cursor_shape", "cursor_blinking", "mouse_any_flag", "mouse_button_flag",
             "mouse_all_flag", "mouse_sgr_flag", "extended-keys", "pane_key_mode", "variation-selector-always-wide")
 
     def __init__(self, at):
@@ -146,12 +147,11 @@ class Pane:
         self.back = 0                                                   # lines scrolled up
         self.want, self.sent = None, None
         self.pasted = False
+        self.window = self.after = None                                 # that we have resized; what will undo it
         self.raw, self.images = b"", []
         self.part_of, self.parts, self.size, self.known = None, [], 0, set()    # the image that is coming in; the numbers of all
         mine = next((os.ttyname(fd) for fd in (0, 1, 2) if os.isatty(fd)), "")
         self.query = "@pane " + "|".join(["#{%s}" % k for k in self.INFO] + ["#{P:#{?#{==:#{pane_tty},%s},1,}}" % mine])
-        # The session's current window counts us as its latest terminal now. It keeps its size: ours is that one
-        self.tell(f"display-message -p -t '{self.session}:' '@now #{{window_width}}x#{{window_height}}'")
 
     # ------------------------------------------------------------ the pipes
     def tell(self, line):
@@ -212,8 +212,6 @@ class Pane:
         elif screen:
             self.waiting, self.fresh = False, True
             self.draw(block)
-        elif text.startswith("@now "):
-            self.tell(f"refresh-client -C {text[5:]}")
         elif text.startswith("@pane "):
             self.screen_next = True
             *values, office = text[6:].split("|")
@@ -276,19 +274,28 @@ class Pane:
         return n - 1 if n and self.info["cursor_blinking"] else n
 
     def fit(self, size):
-        """Its window in this size, (columns, rows), as long as we are there. Not the one that shows the office."""
-        self.want = size
-        if size and self.info and not self.info["office"] and self.sent != (self.info["window_id"], size):
-            self.sent = self.info["window_id"], size
-            self.tell("refresh-client -C %s:%dx%d" % (self.sent[0], *size))
-            self.stale = True
+        """Its window in this size, (columns, rows), as long as we are there. Not the one that shows the office, nor one
+        that somebody gave a size by hand. Not by the size of our client: tmux would resize every window by that."""
+        self.want, i = size, self.info
+        if not size or not i or i["office"] or size in (self.sent, (i["window_width"], i["window_height"])):
+            return
+        if not self.after:
+            if i["window-size"] == "manual":
+                return
+            self.window = i["window_id"]
+            undo = [tmux.TMUX, "-S", self.at[0], "resize-window", "-t", self.window, "-x", str(i["window_width"]),
+                    "-y", str(i["window_height"]), ";", "set-option", "-wu", "-t", self.window, "window-size"]
+            # it waits until we close its input, or end in any way, also killed
+            self.after = subprocess.Popen(["/bin/sh", "-c", 'read x; exec "$@"', "sh", *undo], stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if i["window_id"] == self.window:
+            self.sent, self.stale = size, True
+            self.tell("resize-window -t %s -x %d -y %d" % (self.window, *size))
 
     def take(self):
-        """The keys are here again: the size too, if another terminal had it meanwhile."""
-        if self.info and (self.info["pane_width"], self.info["pane_height"]) != self.want:
-            self.tell(f"if-shell -F -t {self.id} '#{{window_active}}' {{ switch-client -E -t '{self.session}' }}")
-            self.sent = None
-            self.fit(self.want)
+        """The keys are here again: the size too, if somebody changed it meanwhile."""
+        self.sent = None
+        self.fit(self.want)
 
     # ------------------------------------------------------------ what goes to it
     def live(self):
@@ -358,15 +365,20 @@ class Pane:
                 self.back, self.stale = max(0, min(self.back + (-3 if button & 1 else 3), i["history_size"])), True
 
     def close(self):
-        """The session goes on without us."""
-        self.flush()
-        self.proc.stdin.close()
+        """The session goes on without us. A second time does nothing."""
+        if not self.proc.stdin.closed:
+            self.flush()
+            self.proc.stdin.close()
         try:
             self.proc.wait(0.2)
         except subprocess.TimeoutExpired:                   # its tmux hangs
             self.proc.kill()
             self.proc.wait()
         self.proc.stdout.close()
+        if self.after:
+            self.after.stdin.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):        # then it does its work when tmux is back
+                self.after.wait(0.2)
 
     # ------------------------------------------------------------ its images
     def scan(self, data):
