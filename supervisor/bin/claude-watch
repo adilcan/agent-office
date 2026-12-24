@@ -416,7 +416,7 @@ def scan():
             continue
         # waiting for the user (permission / question) for >= 15 min, user hasn't typed since it started
         ws = first_wait.get(sid)
-        limit = PROMPT_WAIT if status == "waiting" else WAIT_MIN
+        limit = a.get("patience") or (PROMPT_WAIT if status == "waiting" else WAIT_MIN)     # patience: office/watch.py
         if ws and t - ws >= limit and human_ts < ws:
             emit(f"waiting:{sid}:{int(ws)}", {"type": "waiting", "session": name, "sid": sid,
                                               "detail": row["waitingFor"], "since": iso(ws)})

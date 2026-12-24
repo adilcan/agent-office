@@ -1,0 +1,382 @@
+#!/usr/bin/python3 -I
+"""supervisor/bin/claude-watch on a Mac. Its rules stand as they are: which events there are, after how long, each
+one once. Replaced is only what it has from Linux: how it finds the sessions, and how it wakes the Supervisor.
+
+  claude-watch status        who works, who is idle, who waits for the user and for what
+  claude-watch new           starts a session for every file new/NAME.md: the folder in the first line, then the task
+  claude-watch later         wakes the Supervisor in 10 minutes, for a push it held back
+  claude-watch wait, guard   hooks of the Supervisor's session, nothing to call by hand
+  claude-watch human, events, scan   as on Linux
+
+The office takes from here what it needs to find the sessions of a Mac."""
+import contextlib
+import fcntl
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.dont_write_bytecode = True
+if HERE not in sys.path:                # run as a script
+    sys.path.insert(0, HERE)
+
+from office.tmux import TMUX, tmux_panes  # noqa: E402
+
+
+def load_watch():
+    path = os.path.join(HERE, "supervisor", "bin", "claude-watch")
+    loader = importlib.machinery.SourceFileLoader("claude_watch", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_watch", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+W = load_watch()
+W.PINNED = W.MEMORY_IDX = ""            # no tabs to restore here, and no notes that all sessions share
+W.nudge = lambda keys: None
+
+EVERY = 20                              # seconds between two scans, as the timer on Linux has it
+ARRIVES_S = 60                          # what woke the Supervisor is in its transcript by then, or never got there
+STARTS_S = 10                           # a new session is there by then, or asks something first
+PUSH_S = 600                            # between two push notifications
+MOST = 8000                             # characters for one wake: Claude Code cuts a hook's output at 10,000
+QUIET = os.path.join(W.HOME, ".config", "claude-supervisor", "quiet.json")
+LATER = os.path.join(W.STATE, "later.json")
+HANDED = os.path.join(W.STATE, "handed.json")           # the events of the last wake, until they have arrived
+KEYS = re.compile(r"tmux|osascript|TIOCSTI|claude\s+-|\.claude/settings")     # ways to answer for the user in another session
+WHERE = {}                              # pid -> where it runs, from the last look
+
+
+# ---------------------------------------------------------------- the sessions
+def sessions():
+    """What Claude Code itself keeps about its running sessions."""
+    rows = []
+    for p in glob.glob(os.path.join(W.HOME, ".claude", "sessions", "*.json")):
+        r = W.load(p, None)
+        if not r or r.get("kind") != "interactive":
+            continue
+        try:
+            os.kill(int(r["pid"]), 0)
+        except (OSError, KeyError, ValueError):
+            continue
+        rows.append(r)
+    return rows
+
+
+def agents():
+    regs, procs, panes = sessions(), {}, tmux_panes()
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,tty="], capture_output=True, text=True, timeout=10).stdout
+    for line in out.splitlines():
+        pid, parent, tty = line.split(None, 2)
+        procs[int(pid)] = int(parent), "/dev/" + tty.strip()
+    ours, found = {r["pid"] for r in regs}, []
+    WHERE.clear()
+    for r in regs:
+        parent, tty = procs.get(r["pid"], (0, ""))
+        while parent > 1 and parent not in ours:
+            parent = procs.get(parent, (0, ""))[0]
+        if parent > 1:                  # started by another session, not by the user
+            continue
+        pane = panes.get(tty, (None,))[0]
+        WHERE[r["pid"]] = "tmux" if pane else "Claude app" if r.get("entrypoint") == "claude-desktop" else "terminal"
+        r["name"] = r.get("name") or r["sessionId"][:8]
+        if r.get("status") == "shell":  # its turn is over, a command of it runs on
+            r.update(status="idle", waitingFor="a background command")
+        elif r.get("status") == "waiting":
+            kind = r.get("waitingFor") or "prompt"
+            if kind in ("input needed", "dialog open"):         # a question; the others want a permission
+                r["patience"] = W.WAIT_MIN
+            r["waitingFor"] = ": ".join(filter(None, (kind, pane and dialog(*pane[:2]) or open_call(r["sessionId"]))))
+        found.append(r)
+    return found
+
+
+W.agents, W.where = agents, lambda pid: WHERE.get(pid, "other")
+
+
+def dialog(sock, pane):
+    """What a session asks, from its screen: that is where it says it for certain. Its transcript often gets the call that
+    wants a permission only after the answer, and never one of a subagent."""
+    try:
+        lines = subprocess.run([TMUX, "-u", "-S", sock, "capture-pane", "-p", "-t", pane], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=2).stdout.splitlines()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    first = max((i for i, s in enumerate(lines) if re.match(r"\s*(❯\s*)?1\. ", s)), default=0)     # of its answers
+    top = max((i for i, s in enumerate(lines[:first]) if re.match("[─▔]{20}", s)), default=-1)
+    said = [s.strip() for s in lines[top + 1:first] if s.strip() and not re.match(r"\s*[─╌]{20}", s)]
+    return one_line(" · ".join(said if top >= 0 else said[-1:]))        # the top is not in sight: a long diff, then the question
+
+
+def open_call(sid):
+    """The first tool call without a result."""
+    calls = {}
+    for d in W.tail_entries(W.transcript(sid) or "", 1_000_000):
+        for c in (d.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_use":
+                calls[c.get("id")] = c
+            elif isinstance(c, dict) and c.get("type") == "tool_result":
+                calls.pop(c.get("tool_use_id"), None)
+        if (d.get("origin") or {}).get("kind") == "human":
+            calls.clear()
+    if not calls:
+        return ""
+    c = next(iter(calls.values()))
+    arg = c.get("input") or {}
+    if isinstance(arg.get("questions"), list):
+        return one_line(" · ".join(str(q.get("question")) for q in arg["questions"]))
+    label, cmd = W._tool_label(c), arg.get("command")
+    return one_line(label if not cmd or label.endswith(cmd) else f"{label} · {cmd}")
+
+
+def one_line(text, limit=300):
+    """W._clean for a command: with its * and >, and a long path in it is no secret."""
+    text = " ".join(text.split())
+    for rx, rep in W._MASKS[:-1] + [(re.compile(r"(?<![\w+/.~-])[A-Za-z0-9+_][A-Za-z0-9+/_\-]{31,}={0,2}"), "•••")]:
+        text = rx.sub(rep, text)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+# ---------------------------------------------------------------- looking
+@contextlib.contextmanager
+def alone(name):
+    os.makedirs(W.STATE, mode=0o700, exist_ok=True)
+    with open(os.path.join(W.STATE, name), "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def scan():
+    with alone("scan.lock"):
+        # Claude Code knows since when a session waits. Seen from here only, a second prompt right after the
+        # first would be the same one, and those from before the start would be new.
+        seen = W.load(W.SEEN, {})
+        since = seen.setdefault("first_wait", {})
+        since.update({r["sessionId"]: r["statusUpdatedAt"] / 1000 for r in sessions()
+                      if r.get("status") == "waiting" and r.get("statusUpdatedAt")})
+        W.save(W.SEEN, seen)
+        W.scan()
+        due = W.load(LATER, 0)
+        if due and due <= time.time():
+            with W.Lock():
+                W._append_and_trim([{"type": "held", "ts": time.time(), "time": when(due), "key": f"held:{due}"}])
+            os.remove(LATER)
+
+
+def when(ts):
+    t = time.localtime(ts)
+    return time.strftime("%H:%M" if t[:3] == time.localtime()[:3] else "%d %b %H:%M", t) if ts else "?"
+
+
+def pushes():
+    """The time, and what the hour and the user's leave say about push notifications."""
+    q, hour = W.load(QUIET, {}), time.localtime().tm_hour
+    try:
+        away = datetime.fromisoformat(str(q.get("until"))).timestamp() > time.time()
+    except ValueError:
+        away = False
+    rule = (f"leave until {q['until']}, push only: {q.get('push_only') or 'what is urgent'}" if away else
+            "quiet hours, push only what is urgent" if hour >= 23 or hour < 8 else "push allowed")
+    return f"{time.strftime('%A %Y-%m-%d %H:%M')}, {rule}"
+
+
+def status():
+    scan()
+    since = W.load(W.SEEN, {}).get("first_wait", {})
+    print(pushes())
+    for r in W.load(W.STATUS, {}).get("sessions", []):
+        if r["name"].lower() == W.SUPERVISOR:
+            continue
+        if r["status"] == "waiting":
+            what = f"WAITS for the user since {when(since.get(r['sid']))}, {r['waitingFor']}"
+        elif r.get("asks_you"):
+            what = f"WAITS for the user since {when(r['end_ts'])}, question: {r.get('last_reply')}"
+        elif r["status"] == "idle":
+            what = f"idle since {when(max(r['human_ts'], r['end_ts']))}, last reply: {r.get('last_reply') or '-'}"
+        else:
+            what = f"works, {r.get('doing') or r.get('last_ask') or '-'}"
+        if r["status"] == "idle" and r.get("waitingFor"):
+            what += f" ({r['waitingFor']} still runs)"
+        print(f"{r['name']}: {what}  [user wrote {when(r['human_ts'])}; {r['where']}; {r.get('cwd')}]")
+
+
+# ---------------------------------------------------------------- waking the Supervisor
+def later():
+    """For a push that came too soon after the last one: without this it would wait for the next event, maybe for hours."""
+    with alone("scan.lock"):
+        due = W.load(LATER, 0) or int(time.time()) + PUSH_S
+        W.save(LATER, due)
+    print(f"A `held` event wakes you at {when(due)}.")
+
+
+def wait():
+    """Claude Code starts this in the background when the Supervisor's session begins, at every prompt and at the end
+    of a turn (asyncRewake). It looks every 20 s, without a model. Exit code 2 wakes the session with what is printed.
+    Another one starts with that turn, so there is one at any time, also after Esc or an API error."""
+    hook, claude, ended = json.load(sys.stdin), os.getppid(), []
+    signal.signal(signal.SIGTERM, lambda *a: ended.append(1))   # only between two scans: an event is written in two steps
+
+    def nap(seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until and not ended:
+            time.sleep(min(0.5, seconds))
+            if os.getppid() != claude:                          # a session that was killed leaves its hooks behind
+                ended.append(1)
+
+    os.makedirs(W.STATE, mode=0o700, exist_ok=True)
+    with open(os.path.join(W.STATE, "waiter"), "a+") as f:
+        while not ended:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                f.seek(0)
+                pid, _, of = f.read().partition(" ")
+                if of == str(claude):                           # this session's own, from before: /clear, a new turn
+                    with contextlib.suppress(OSError):
+                        os.kill(int(pid), signal.SIGTERM)
+                nap(0.1 if of == str(claude) else 2)            # another Supervisor's: until that one ends
+        f.truncate(0)
+        f.write(f"{os.getpid()} {claude}")
+        f.flush()
+        while not ended:
+            nap(min(EVERY, W.load(W.STATUS, {}).get("updated", 0) + EVERY - time.time()))
+            if not ended:
+                try:
+                    scan()
+                except Exception:       # one odd file must not end the watching; "status" stumbles over it too, and says so
+                    nap(EVERY)
+            if not ended and hand_over(hook.get("transcript_path") or "", claude):
+                sys.exit(2)
+
+
+def hand_over(transcript, claude):
+    """Prints the new events. They count as delivered once the session's transcript has them, not before: a wake can
+    get lost with its session, or because Claude Code found that there were too many."""
+    with W.Lock():
+        events, last = W.read_events(), W.load(HANDED, None)
+        if last:
+            got = arrived(last)
+            works = any(r["pid"] == claude and r.get("status") not in ("idle", "shell") for r in sessions())
+            if not got and last["claude"] == claude and (got is None and works or time.time() - last["at"] < ARRIVES_S):
+                return False
+            for e in events:
+                e["delivered"] = bool(e.get("delivered") or got and e["key"] in last["keys"])
+            with open(W.EVENTS + ".tmp", "w") as f:
+                f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in events)
+            os.replace(W.EVENTS + ".tmp", W.EVENTS)
+            os.remove(HANDED)
+        lines, keys = [f"claude-watch {time.time():.3f}: {pushes()}"], []
+        for e in events:
+            line = json.dumps({k: v for k, v in e.items() if k != "delivered"}, ensure_ascii=False)
+            if not e.get("delivered") and (not keys or len(line) + sum(map(len, lines)) < MOST):
+                lines.append(line)
+                keys.append(e["key"])
+        if keys:
+            size = os.path.getsize(transcript) if os.path.exists(transcript) else 0
+            W.save(HANDED, {"id": lines[0].split(":")[0], "at": time.time(), "claude": claude, "keys": keys,
+                            "transcript": transcript, "size": size})
+            print("\n".join(lines), flush=True)
+    return bool(keys)
+
+
+def arrived(last):
+    """Whether the session has read them; None: not yet, they are in its queue while it works."""
+    got = False
+    try:
+        with open(last["transcript"], encoding="utf-8", errors="replace") as f:
+            f.seek(last["size"])
+            for line in f:
+                if last["id"] in line:
+                    if json.loads(line).get("type") in ("user", "attachment"):
+                        return True
+                    got = None
+    except (OSError, ValueError):
+        pass
+    return got
+
+
+def guard():
+    """A hook before every command of the Supervisor. A deny rule does not look into what a command gets on its stdin."""
+    if KEYS.search((json.load(sys.stdin).get("tool_input") or {}).get("command") or ""):
+        print("The Supervisor does not type into other sessions, nor give them permissions: that is the user's to do. "
+              "A new session: ./claude-watch new", file=sys.stderr)
+        sys.exit(2)
+
+
+# ---------------------------------------------------------------- new sessions
+def new():
+    """Name, folder and task come in a file: no shell and no tmux reads them, whatever they contain."""
+    files = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "new", "*.md")))
+    for path in files:
+        print(f"{os.path.basename(path)[:-3]}: {start(path)}")
+    if not files:
+        print("nothing to start: no new/NAME.md")
+
+
+def order(path):
+    with open(path, encoding="utf-8") as f:
+        folder, _, task = f.read().partition("\n")
+    return os.path.basename(path)[:-3], os.path.expanduser(folder.strip()), task.strip()
+
+
+def start(path):
+    name, folder, task = order(path)
+    if not os.path.isdir(folder) or not os.path.isabs(folder):
+        return f"not started, its first line is no folder: {folder}"
+    if not task:
+        return "not started, there is no task below the folder"
+    if any((r.get("name") or "").lower() == name.lower() for r in sessions()):
+        return "not started, a session of that name runs already"
+    tmux = re.sub(r"[^\w-]+", "-", name)
+    r = subprocess.run([TMUX, "-u", "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", tmux,
+                        "-c", folder.replace("#", "##") + "/", sys.executable, "-I", os.path.realpath(__file__), "run", path],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    if r.returncode:
+        return f"not started, tmux says: {r.stderr.strip()}"
+    pid, until = int(r.stdout), time.monotonic() + STARTS_S
+    while time.monotonic() < until:
+        if any(s["pid"] == pid for s in sessions()):
+            return f"started in {folder}"
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return "ended at once"
+        time.sleep(0.5)
+    return (f"opened in {folder}, but it asks something before it starts, in a new folder whether to trust it. "
+            f"That is the user's to answer, in the tmux session {tmux}")
+
+
+def run(path):
+    """In the new pane: becomes Claude Code."""
+    name, folder, task = order(path)
+    claude = shutil.which("claude", path=os.environ.get("PATH", "") + ":" + os.path.expanduser("~/.local/bin:/opt/homebrew/bin"))
+    os.chdir(folder)
+    os.remove(path)
+    os.execv(claude, [claude, f"--name={name}", "--", task])
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    ours = {"status": status, "scan": scan, "wait": wait, "guard": guard, "new": new, "later": later}
+    if cmd in ours:
+        ours[cmd]()
+    elif cmd == "run":
+        run(sys.argv[2])
+    elif cmd in ("human", "events"):
+        W.main()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

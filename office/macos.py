@@ -5,8 +5,6 @@ import atexit
 import collections
 import dataclasses
 import glob
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -17,7 +15,6 @@ import threading
 import time
 import zlib
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.expanduser("~/Library/Caches/agent-office")
 os.makedirs(CACHE, mode=0o700, exist_ok=True)
 os.environ["XDG_RUNTIME_DIR"] = os.path.dirname(CACHE)      # snapshots hold session texts: not in /tmp
@@ -25,6 +22,7 @@ os.environ["XDG_RUNTIME_DIR"] = os.path.dirname(CACHE)      # snapshots hold ses
 from . import model, render  # noqa: E402
 from .desk import APP, WEB, Desk  # noqa: E402
 from .tmux import TMUX, tmux_panes  # noqa: E402
+from .watch import W, sessions  # noqa: E402
 
 HOST = os.environ.get("AGENT_OFFICE_HOST", "")
 REMOTE_DIR = os.environ.get("AGENT_OFFICE_REMOTE_DIR", "~/agent-office")
@@ -65,15 +63,6 @@ while True:
     print(json.dumps(d), flush=True)
     time.sleep(2)
 """
-
-
-def load_watch():
-    path = os.path.join(HERE, "supervisor", "bin", "claude-watch")
-    sys.dont_write_bytecode = True
-    loader = importlib.machinery.SourceFileLoader("claude_watch", path)
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_watch", loader))
-    loader.exec_module(mod)
-    return mod
 
 
 class Remote(threading.Thread):
@@ -134,7 +123,7 @@ class Local(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.rows, self.watch = [], load_watch()
+        self.rows, self.watch = [], W
         self.sys_cpu, self.mem, self.cpu_hist, self._all = 0.0, (0, 0), collections.deque(maxlen=model.HIST), None
         self._seen, self._cpu, self._hist, self._use, self._use_at, self._tty = {}, {}, {}, {}, 0.0, {}
 
@@ -228,16 +217,7 @@ class Local(threading.Thread):
         return rows
 
     def scan(self):
-        regs = []
-        for p in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
-            r = model._json(p)
-            if not r or r.get("kind") != "interactive":
-                continue
-            try:
-                os.kill(int(r["pid"]), 0)
-            except (OSError, KeyError, ValueError):
-                continue
-            regs.append(r)
+        regs = sessions()
         pids = [r["pid"] for r in regs]
         if time.monotonic() - self._use_at >= model.RES_EVERY or set(pids) - set(self._use):
             self._use_at, self._use = time.monotonic(), self.usage(pids)
