@@ -21,7 +21,7 @@ import threading
 import time
 from datetime import datetime
 
-from .watch import HERE, OURS, WINDOWS, W, alone, claude_path, event, load, plan, when
+from .watch import HERE, WINDOWS, W, again, alone, claude_path, event, load, plan, when
 
 C = load("claude-checker")
 C.LOOK_BACK = 7 * 86400                 # the Mac sleeps, and nobody checks on a weekend
@@ -31,7 +31,7 @@ TIMEOUT_S = 600
 CONF = os.path.join(W.HOME, ".config", "claude-supervisor", "inbox.json")
 DEFAULT = {"on": False, "model": "sonnet", "every_min": 30, "hours": "9:00-19:00", "language": C.LANGUAGE,
            "sources": ["slack", "gmail"], "alert_channels": "", "team_channel": ""}
-LIST, RESOLVED, RUNS, SEEN = C.PENDING, C.RESOLVED, C.RUNS, C.CSTATE
+RESOLVED, RUNS, SEEN = C.RESOLVED, C.RUNS, C.CSTATE
 ME = os.path.join(C.DIR, "me.json")
 TRIED = os.path.join(C.DIR, "tried.json")
 FAILED = os.path.join(C.DIR, "failed.json")
@@ -94,7 +94,7 @@ def begin(claude):
     """The waiter calls this every 20 s. A run does not end with the waiter, which every wake replaces."""
     try:
         s = settings()
-    except (OSError, ValueError, TypeError, AttributeError) as e:
+    except Exception as e:
         why = f"{CONF} is not right: {e}"
         return trouble(why, at_once=True) if W.load(FAILED, {}).get("why") != why else None
     if s and due(s):
@@ -350,14 +350,13 @@ def entry(f):
 
 # ---------------------------------------------------------------- the list
 def items():
-    return W.load(LIST, {}).get("items", [])
+    return W.load(W.PENDING, {}).get("items", [])
 
 
 def change(edit):
-    """The only way to write the list: a run and the Supervisor may both be at it. A list that somebody else began stays theirs."""
+    """The only way to write the list: a run and the Supervisor may both be at it."""
     with alone("pending.lock"):
-        was = W.load(LIST, {})
-        W.save(LIST, {**(was or OURS), "updated": time.time(), "items": edit(was.get("items", []))})
+        W.save(W.PENDING, {**W.load(W.PENDING, {}), "updated": time.time(), "items": edit(items())})
 
 
 def done(ids):
@@ -371,21 +370,19 @@ def done(ids):
                 f.write(json.dumps({"ts": int(time.time()), "id": i, "what": known[i].get("what"), "how": "Supervisor"}, ensure_ascii=False) + "\n")
 
 
-def show():
+@again
+def report():
     try:
         s = settings()
         how = (f"{' and '.join(NAMES[x] for x in s['sources'])} every {s['every_min']:g} min, {s['hours']}, with {s['model']}; last look "
                + when(W.load(TRIED, 0))) if s else "off"
-    except (OSError, ValueError, TypeError, AttributeError) as e:
+    except Exception as e:
         s, how = None, f"off, {CONF} is not right: {e}"
-    print(f"Check: {how}")
+    lines = [f"Check: {how}"]
     f = W.load(FAILED, None)
     if s and f:
-        print(f"It fails since {when(f['since'])}: {f['why']}")
-    for i in items():
-        print(json.dumps(i, ensure_ascii=False))
-    if not items():
-        print("The list is empty.")
+        lines.append(f"It fails since {when(f['since'])}: {f['why']}")
+    return "\n".join(lines + ([json.dumps(i, ensure_ascii=False) for i in items()] or ["The list is empty."]))
 
 
 def cost():

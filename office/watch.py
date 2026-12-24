@@ -75,56 +75,71 @@ UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "at
 WHERE, PANES = {}, {}                   # pid -> where it runs, and its place in tmux, from the last look
 WINDOWS = ("five_hour", "seven_day")    # of the plan
 AUTO = 400_000                          # where Claude Code compacts by itself, on a model with a window of a million
+OTHERS = ("USAGE", "PENDING", "REQS", "INBOX", "CHECKS")       # in W: what other programs write or the user keeps
+LAST = [""]                             # the file that was read last
 FULL = {}                               # transcript -> (its state, how full the context is)
-OURS = {"by": "Supervisor"}             # in a file that others may write too: this one is ours, install.sh --uninstall removes it
 
 
-# ---------------------------------------------------------------- odd files: left out, and the rest goes on
-def read(path, default, plain=W.load):
-    """Instead of W.load: a file that holds something else than it should counts as one that cannot be read."""
-    if path == W.CHECKS:
-        return checks()[0]
-    d = plain(path, default)
-    if default is not None and not isinstance(d, (int, float) if isinstance(default, int) else type(default)):
-        return default
-    if path == W.PENDING and d:
-        d["items"] = [i for i in d.get("items") or [] if isinstance(i, dict)]
-    return d
+# ---------------------------------------------------------------- whatever stands in a file, the rest goes on
+def again(f):
+    """For what reads files of OTHERS. When it breaks off, it is done once more as if none of them were there, and the user is told."""
+    @functools.wraps(f)
+    def g(*a, **k):
+        try:
+            return f(*a, **k)
+        except Exception as e:
+            file, why = str(getattr(e, "filename", None) or LAST[0]), repr(e)
+        was = {n: getattr(W, n) for n in OTHERS}
+        with tempfile.TemporaryDirectory() as empty:
+            vars(W).update({n: os.path.join(empty, n) for n in OTHERS})
+            try:
+                result = f(*a, **k)
+            finally:
+                vars(W).update(was)
+        if file.startswith(tuple(was.values())):
+            not_right(file, why)
+        return result
+    return g
 
 
-def own(path, kind):
-    """A file that the user keeps, and what is not right in it: they are told, see scan()."""
+def not_right(file, why, entry=""):
+    event("not_right", f"not_right:{file}:{entry}", file=file, why=why[:900])
+
+
+def kept(path, use, default):
+    """What `use` makes of a file that the user keeps, else the default, and they are told."""
     try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
-        return (d, []) if isinstance(d, kind) else (kind(), ["not " + ("a list [...]" if kind is list else "an object {...}")])
-    except FileNotFoundError:
-        return kind(), []
-    except (OSError, ValueError) as e:
-        return kind(), [str(e)]
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                return use(json.load(f))
+    except Exception as e:
+        not_right(path, repr(e), repr(e))
+    return default
 
 
-def quiet():
-    """The leave: until when, and what may be pushed meanwhile."""
-    q, why = own(QUIET, dict)
-    try:
-        return datetime.fromisoformat(q["until"]).timestamp() if q else 0, q, why
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return 0, q, [f"until: {q.get('until')!r} is no time like 2026-01-05T08:00"]
-
-
-def checks():
-    """The scheduled checks of the sessions."""
-    rows, why = own(W.CHECKS, list)
-    good, never = [], time.struct_time((0, 0, 0, -1, 0, 0, 0, 0, 0))
+def due_ones(rows):
+    """Of the scheduled checks those that can come due: each is tried for every hour of a day, and the user is told of the others."""
+    good = []
     for c in rows:
         try:
-            W.check_slot(c, never)
             c["session"].lower()
+            if not any([W.check_slot(c, time.struct_time((2026, 1, 1, h, 0, 0, 3, 1, 0))) for h in range(24)]):
+                raise ValueError("never comes due")
             good.append(c)
-        except (KeyError, TypeError, ValueError, AttributeError) as e:
-            why.append(f"{json.dumps(c, ensure_ascii=False)[:150]}: {e!r}; hours are like \"8-22\" or [9, 14]")
-    return good, why
+        except Exception as e:
+            entry = json.dumps(c, ensure_ascii=False)
+            not_right(W.CHECKS, f'{entry[:150]}: {e!r}; hours are like "8-22" or [9, 14]', entry)
+    return good
+
+
+def read(path, default, plain=W.load):
+    LAST[0] = path
+    return kept(path, due_ones, default) if path == W.CHECKS else plain(path, default)
+
+
+def save(path, data, plain=W.save):
+    """A transcript can have half an emoji in it, which no file takes."""
+    plain(path, json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace")))
 
 
 def calm(f, otherwise):
@@ -138,29 +153,30 @@ def calm(f, otherwise):
     return g
 
 
-W.load, W.last_turn, W.activity = read, calm(W.last_turn, (0.0, False, 0.0, "")), calm(W.activity, {})
+W.load, W.save, W.transcript, W.tail_entries = read, save, calm(W.transcript, None), calm(W.tail_entries, [])
+W.last_turn, W.activity = calm(W.last_turn, (0.0, False, 0.0, "")), calm(W.activity, {})
+W.remote_rows = lambda *a: []           # other machines report to a Linux office only
 
 
 # ---------------------------------------------------------------- the sessions
-FIELDS = {"pid": int, "sessionId": str, "name": str, "cwd": str, "status": str, "waitingFor": str,
-          "startedAt": (int, float), "statusUpdatedAt": (int, float)}
+FIELDS = {"pid": int, **dict.fromkeys(("sessionId", "name", "cwd", "status", "waitingFor"), str),
+          **dict.fromkeys(("startedAt", "statusUpdatedAt"), lambda ms: when(ms / 1000) and ms)}
 
 
 def sessions():
     """What Claude Code itself keeps about its running sessions."""
     rows = []
     for p in glob.glob(os.path.join(W.HOME, ".claude", "sessions", "*.json")):
-        r = W.load(p, {})
-        if r.get("kind") != "interactive" or not r.get("pid") or not r.get("sessionId") or \
-                any(r.get(k) is not None and not isinstance(r[k], t) for k, t in FIELDS.items()):
-            continue
-        if (r.get("startedAt") or 1e15) / 1000 < booted()[1]:
-            continue                    # from before a restart: its pid is another program's by now
         try:
+            r = W.load(p, {})
+            r.update({k: f(r[k]) for k, f in FIELDS.items() if r.get(k) is not None})
+            if r["kind"] != "interactive" or (r.get("startedAt") or 1e15) / 1000 < booted()[1]:
+                continue                # from before a restart: its pid is another program's by now
             os.kill(r["pid"], 0)
-        except (OSError, OverflowError):
+            if r["sessionId"]:
+                rows.append(r)
+        except Exception:               # it has ended, or the file is odd
             continue
-        rows.append(r)
     return rows
 
 
@@ -313,16 +329,17 @@ def compacts_at(model, used):
 W.context_pct = calm(context_pct, (None, 0))
 
 
+@again
 def plan(**said):
     """Keeps what Claude Code says about the plan, {window: (used %, when it starts again)}. A window that is over says
-    nothing any more: it leaves the file, before somebody is warned of it. OURS: claude-hud does not write it."""
+    nothing any more: it leaves the file, before somebody is warned of it."""
     with alone("usage.lock"):
         was = W.load(W.USAGE, {})
-        now = {**(was or OURS), **{w: {"used_percentage": pct, "resets_at": utc(at)} for w, (pct, at) in said.items()}}
-        now = {k: v for k, v in now.items() if k not in WINDOWS or isinstance(v, dict) and W.parse_ts(v.get("resets_at")) > time.time()}
+        now = {**was, **{w: {"used_percentage": pct, "resets_at": utc(at)} for w, (pct, at) in said.items()}}
+        now = {k: v for k, v in now.items() if k not in WINDOWS or W.parse_ts((v or {}).get("resets_at")) > time.time()}
         if said:
             now["updated_at"] = utc(time.time())
-        if now != (was or OURS):
+        if now != was:
             W.save(W.USAGE, now)
 
 
@@ -363,7 +380,7 @@ def screen_locked():
         return True
 
 
-W.nudge, W.screen_locked = nudge, screen_locked
+W.nudge, W.screen_locked = calm(nudge, None), screen_locked
 
 
 # ---------------------------------------------------------------- looking
@@ -375,47 +392,54 @@ def alone(name):
         yield
 
 
+def look(claude=None):
+    """Its steps do not stop one another. Returns what went wrong; claude: the Supervisor's process, for the waiter."""
+    from office import inbox, reopen
+    wrong = []
+    for step in (scan, lambda: reopen.record(PANES), held, lambda: claude and inbox.begin(claude)):
+        try:
+            with alone("scan.lock"):
+                step()
+        except Exception as e:
+            wrong.append(repr(e))
+    return wrong
+
+
+@again
 def scan():
     """All or nothing: what counts as told is marked in a copy, and that takes effect when the events are in the log."""
-    from office import reopen
-    with alone("scan.lock"):
-        W.SEEN = SEEN + ".new"
-        try:
-            # Claude Code knows since when a session waits. Seen from here only, a second prompt right after the
-            # first would be the same one, and those from before the start would be new.
-            seen = W.load(SEEN, {})
-            since = seen.setdefault("first_wait", {})
-            since.update({r["sessionId"]: r["statusUpdatedAt"] / 1000 for r in sessions()
-                          if r.get("status") == "waiting" and r.get("statusUpdatedAt")})
-            W.save(W.SEEN, seen)
-            plan()
-            W.scan()
-            os.replace(W.SEEN, SEEN)
-        finally:
-            W.SEEN = SEEN
-        for path, why in ((QUIET, quiet()[2]), (W.CHECKS, checks()[1])):
-            if why:
-                event("not_right", f"not_right:{path}:{os.path.getmtime(path)}", file=path, why="; ".join(why)[:900])
-        reopen.record(PANES)
-        due = W.load(LATER, 0)
-        if due and due <= time.time():
-            event("held", f"held:{due}")
-            os.remove(LATER)
+    W.SEEN = SEEN + ".new"
+    try:
+        # Claude Code knows since when a session waits. Seen from here only, a second prompt right after the
+        # first would be the same one, and those from before the start would be new.
+        seen = W.load(SEEN, {})
+        since = seen.setdefault("first_wait", {})
+        since.update({r["sessionId"]: r["statusUpdatedAt"] / 1000 for r in sessions()
+                      if r.get("status") == "waiting" and r.get("statusUpdatedAt")})
+        W.save(W.SEEN, seen)
+        plan()
+        W.scan()
+        os.replace(W.SEEN, SEEN)
+    finally:
+        W.SEEN = SEEN
 
 
-def log():
-    return [e for e in W.read_events() if isinstance(e, dict) and e.get("key")]
+def held():
+    due = W.load(LATER, 0)
+    if due and due <= time.time():
+        event("held", f"held:{due}")
+        os.remove(LATER)
 
 
 def write(events):
-    with open(W.EVENTS + ".tmp", "w") as f:
+    with open(W.EVENTS + ".tmp", "w", errors="replace") as f:
         f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in events)
     os.replace(W.EVENTS + ".tmp", W.EVENTS)
 
 
 def append(events):
     """Instead of W._append_and_trim: all of them or none, and none twice, for a scan that broke off after this."""
-    old = log()
+    old = W.read_events()
     known = {e["key"] for e in old}
     new = [{**e, "delivered": False} for e in events if e["key"] not in known]
     if new:
@@ -437,17 +461,24 @@ def when(ts):
 
 def pushes():
     """The time, and what the hour and the user's leave say about push notifications."""
-    (until, q, _), hour = quiet(), time.localtime().tm_hour
+    until, q = kept(QUIET, lambda q: (datetime.fromisoformat(q["until"]).timestamp(), q) if q != {} else (0, q), (0, {}))
+    hour = time.localtime().tm_hour
     rule = (f"leave until {q['until']}, push only: {q.get('push_only') or 'what is urgent'}" if until > time.time() else
             "quiet hours, push only what is urgent" if hour >= 23 or hour < 8 else "push allowed")
     return f"{time.strftime('%A %Y-%m-%d %H:%M')}, {rule}"
 
 
 def status():
+    wrong = look()
+    print(report())
+    if wrong:
+        print(f"This may be old, the look at the sessions broke off: {'; '.join(wrong)}")
+
+
+@again
+def report():
     from office import reopen
-    scan()
-    since = W.load(W.SEEN, {}).get("first_wait", {})
-    print(pushes())
+    since, lines = W.load(W.SEEN, {}).get("first_wait", {}), [pushes()]
     for r in W.load(W.STATUS, {}).get("sessions", []):
         if r["name"].lower() == W.SUPERVISOR:
             continue
@@ -462,13 +493,14 @@ def status():
         if r["status"] == "idle" and r.get("waitingFor"):
             what += f" ({r['waitingFor']} still runs)"
         full = "" if r["context"] is None else f"context {r['context']} %; "
-        print(f"{r['name']}: {what}  [{full}user wrote {when(r['human_ts'])}; {r['where']}; {r.get('cwd')}]")
+        lines.append(f"{r['name']}: {what}  [{full}user wrote {when(r['human_ts'])}; {r['where']}; {r.get('cwd')}]")
     items = len(W.load(W.PENDING, {}).get("items", []))
     if items:
-        print(f"Slack and mail: {items} wait for the user, see ./claude-watch inbox")
+        lines.append(f"Slack and mail: {items} wait for the user, see ./claude-watch inbox")
     gone = [e["name"] for e in reopen.lost()]
     if gone:
-        print(f"Ran before the last restart, not now: {', '.join(gone)}. ./claude-watch reopen opens them, when the user wants it")
+        lines.append(f"Ran before the last restart, not now: {', '.join(gone)}. ./claude-watch reopen opens them, when the user wants it")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- waking the Supervisor
@@ -484,7 +516,6 @@ def wait():
     """Claude Code starts this in the background when the Supervisor's session begins, at every prompt and at the end
     of a turn (asyncRewake). It looks every 20 s, without a model. Exit code 2 wakes the session with what is printed.
     Another one starts with that turn, so there is one at any time, also after Esc or an API error."""
-    from office import inbox
     hook, claude, ended = json.load(sys.stdin), os.getppid(), []
     signal.signal(signal.SIGTERM, lambda *a: ended.append(1))   # only between two scans: an event is written in two steps
 
@@ -515,28 +546,22 @@ def wait():
         f.flush()
         failed = 0
         while not ended:                # only with its session: nothing that goes wrong in a look ends it
-            try:
-                nap(EVERY if failed else min(EVERY, W.load(W.STATUS, {}).get("updated", 0) + EVERY - time.time()))
-                if ended:
-                    return
-                scan()
-                inbox.begin(claude)
-                failed = 0
-            except Exception as e:
-                failed += 1
-                if failed == 3:
-                    with contextlib.suppress(Exception):
-                        event("watch_failed", f"watch_failed:{time.strftime('%F')}:{e!r}", why=repr(e))
+            wrong = look(claude)
+            failed = failed + 1 if wrong else 0
             with contextlib.suppress(Exception):
+                if failed == 3:
+                    event("watch_failed", f"watch_failed:{time.strftime('%F')}:{wrong}", why="; ".join(wrong)[:900])
                 if hand_over(hook.get("transcript_path") or "", claude):
                     sys.exit(2)
+            nap(EVERY)
 
 
 def hand_over(transcript, claude):
     """Prints the new events. They count as delivered once the session's transcript has them, not before: a wake can
     get lost with its session, or because Claude Code found that there were too many."""
+    now = pushes()
     with W.Lock():
-        events, last = log(), W.load(HANDED, {})
+        events, last = W.read_events(), W.load(HANDED, None)
         if last:
             got = arrived(last)
             works = any(r["pid"] == claude and r.get("status") not in ("idle", "shell") for r in sessions())
@@ -546,7 +571,7 @@ def hand_over(transcript, claude):
                 e["delivered"] = bool(e.get("delivered") or got and e["key"] in last["keys"])
             write(events)
             os.remove(HANDED)
-        lines, keys = [f"claude-watch {time.time():.3f}: {pushes()}"], []
+        lines, keys = [f"claude-watch {time.time():.3f}: {now}"], []
         for e in events:
             line = json.dumps({k: v for k, v in e.items() if k != "delivered"}, ensure_ascii=False)
             if len(line) > MOST - 500:
@@ -723,7 +748,8 @@ def run(path):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    ours = {"status": status, "scan": scan, "wait": wait, "guard": guard, "new": new, "later": later, "statusline": statusline}
+    ours = {"status": status, "scan": lambda: sys.exit("; ".join(look()) or None), "wait": wait, "guard": guard, "new": new,
+            "later": later, "statusline": statusline}
     if cmd in ours:
         ours[cmd]()
     elif cmd == "run":
@@ -737,7 +763,8 @@ def main():
         saved(sys.argv[2]) if cmd == "saved" else answer(sys.argv[2], ok=False, reason=" ".join(sys.argv[3:]))
     elif cmd in ("inbox", "done", "cost", "check"):
         from office import inbox
-        {"inbox": inbox.show, "done": lambda: inbox.done(sys.argv[2:]), "cost": inbox.cost, "check": lambda: inbox.check(int(sys.argv[2]))}[cmd]()
+        {"inbox": lambda: print(inbox.report()), "done": lambda: inbox.done(sys.argv[2:]), "cost": inbox.cost,
+         "check": lambda: inbox.check(int(sys.argv[2]))}[cmd]()
     elif cmd in ("human", "events"):
         W.main()
     else:

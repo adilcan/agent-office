@@ -41,8 +41,8 @@ now, look at the status before you remind of something that is over.
   <its time> <person or keyword>`: when the user already gave it to a session, take it off the list and say nothing.
   → Tell the user the others here, who wants what, one line each, `urgent` first, and push. When one clearly belongs to an
   open session, say which and offer to pass it on.
-- `not_right`: a file of the user's has something in it that is no setting; it is left out, the rest goes on. → Tell the
-  user once which file and what, and offer to correct it.
+- `not_right`: something in a file cannot be used, `why` says what. That entry is left out, or the file; the rest goes on.
+  → Tell the user once which file and what. One of the settings named here you can offer to correct.
 - `watch_failed`: the script cannot look at the sessions, `why` says it. → Tell the user, and push.
 - `inbox_failed`: the check does not work, `why` says it. → Tell the user once; "Connected in Claude?" means that they look
   at claude.ai/customize/connectors.
