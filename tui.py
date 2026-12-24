@@ -136,10 +136,10 @@ class Screen:
     def __init__(self):
         self.fd, self.was, self.shown = os.dup(1), None, []
         self.true, self.fine = os.environ.get("COLORTERM") in ("truecolor", "24bit"), False
-        self.asked = self.answers = self.tmux = self.images = False
+        self.asked = self.tmux = self.images = False
         self.raw = self.extended = False                    # what keys() and extend() have set
         self.cursor = None
-        self.said = ""
+        self.input = Input()
 
     def write(self, s, wait=None):
         data = s.encode("utf-8", "replace")
@@ -169,7 +169,7 @@ class Screen:
         with contextlib.suppress(OSError):                  # gone, or frozen: that must not hold us
             self.extend(False, 2)
             self.write("\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[0m\x1b[0 q\x1b[?7h\x1b[?25h\x1b[?1049l", 2)
-            if self.answers:                               # until it has seen that, it may still report the mouse
+            if not self.input.due:                          # until it has seen that, it may still report the mouse
                 self.write("\x1b[c", 1)
                 self.answer(0.5)
         with contextlib.suppress(termios.error):
@@ -195,8 +195,8 @@ class Screen:
         """Its name, where the cursor is after a 2 x 4 block (an old tmux drops those), and what every terminal
         answers, to know when to stop waiting."""
         self.write("\x1b[>q\r\U0001cd00\x1b[6n\x1b[c")
-        got = self.said = self.answer(1)
-        self.answers = bool(got)
+        got = self.answer(1)
+        self.input.feed(got.encode())                       # the start of a paste, or of an answer, may be in there
         name = (re.search(r"\x1bP>\|([^\x1b]*)", got) or ["", ""])[1]
         self.true, self.images = self.true or bool(name), bool(name)        # a nameless one might print an image's data
         self.tmux = name.startswith("tmux")
@@ -208,15 +208,17 @@ class Screen:
         m = re.match(r"(\w+)[ (](\d+)(?:\.(\d+))?", name)
         self.fine = bool(m) and (int(m[2]), int(m[3] or 0)) >= BLOCKS.get(m[1], (1 << 30,)) and bool(re.search(r"\x1b\[\d+;2R", got))
 
-    @staticmethod
-    def answer(wait):
-        """What the terminal says until it has answered to CSI c."""
-        got, end = "", time.monotonic() + wait
-        while not re.search(r"\x1b\[\?[\d;]*c", got) and select.select([0], [], [], max(0, end - time.monotonic()))[0]:
+    def answer(self, wait):
+        """What the terminal says until it has answered to CSI c. What takes longer is dropped by input."""
+        got, now = "", time.monotonic()
+        self.input.due = now + ANSWER_S
+        while self.input.due and select.select([0], [], [], max(0, now + wait - time.monotonic()))[0]:
             more = os.read(0, 1024)
             if not more:
                 break
             got += more.decode("utf-8", "replace")
+            if re.search(r"\x1b\[\?[\d;]*c", got):
+                self.input.due = 0
         return got
 
     def size(self):
@@ -265,12 +267,12 @@ class Screen:
 
 # ---------------------------------------------------------------- keys and mouse
 
-MOUSE = r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M...|"                                            # 1-4; an old one
-NAMED = r"\x1b[\[O]([0-?]*[ -/]*[@-~])|"                                                       # 5
-TOKENS = {False: re.compile(MOUSE + r"\x1b[P\]X^_][^\x1b\x07]*(?:\x1b\\|\x07)|" + NAMED +     # 6: others. An answer may
-                            r"(\x1b[\[OP\]X^_]?(?=\x1b)|\x1b[^\x1b\[OP\]X^_]|[^\x1b])", re.S),     # come late: in the office any,
-          True: re.compile(MOUSE + r"\x1bP>\|[^\x1b]*\x1b\\|\x1b\[\?[\d;]*c|" + NAMED +             # for a session only what
-                           r"(\x1b[\[O](?![0-?]*[ -/]*(?:[@-~]|\Z))|\x1b(?=\x1b)|\x1b[^\x1b\[O]|[^\x1b])", re.S)}      # we asked
+TOKENS = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M...|"                                 # 1-4: mouse; an old one
+                    r"\x1b[\[O]([0-?]*[ -/]*[@-~])|"                                              # 5: a key with a name
+                    r"(\x1b[\[O](?![0-?]*[ -/]*(?:[@-~]|\Z))|\x1b(?=\x1b)|\x1b[^\x1b\[O]|[^\x1b])", re.S)       # 6: others
+# of the terminal, to what Screen asks. 1: its end, empty when that is still to come; 2: the last one
+ANSWER = re.compile(r"\x1b[P\]X^_][^\x1b\x07]*(\x1b\\|\x07|\x1b?\Z)|\x1b\[(?:\d+;\d+R|(\?[\d;]*c))")
+ANSWER_S = 8                                         # so long; a Mac takes 3 to find the first session
 NAMES = {"A": "up", "B": "down", "C": "right", "D": "left", "Z": "back", "H": "home", "F": "end", "1~": "home", "4~": "end",
          "7~": "home", "8~": "end", "5~": "pgup", "6~": "pgdn", "1;2A": "-", "1;2D": "-", "1;2B": "+", "1;2C": "+"}
 HALF = re.compile(r"\x1b\[?$|\x1b\[<[\d;]*([Mm]|$)|\x1b\[2(0(0(~|$)|$)|$)")      # the start of a mouse report or a paste
@@ -287,9 +289,13 @@ class Input:
         self.buf, self.decode = "", codecs.getincrementaldecoder("utf-8")("surrogateescape").decode
         self.pasting, self.pasted, self.late = False, "", ""
         self.given = 0                                      # of buf, what rest() took for keys already
+        self.due = 0                                        # until then the terminal may answer; 0: it has
+
+    def all(self, raw):
+        """raw: the keys are for a session. It gets every byte, unless an answer to us is due."""
+        return raw and time.monotonic() >= self.due
 
     def feed(self, data, raw=False):
-        """raw: for a session, which gets everything that is not an answer to us."""
         self.buf += self.decode(data)
         if self.late and HALF.match(self.late + self.buf):
             self.buf, self.given = self.late + self.buf, len(self.late)
@@ -306,15 +312,18 @@ class Input:
                     break
                 out.append(("paste", self.pasted))
                 self.pasting, self.pasted, at = False, "", end + len(PASTED)
-            m = TOKENS[raw].match(self.buf, at)
-            if not m:
+            answer = None if self.all(raw) else ANSWER.match(self.buf, at)
+            m = answer or TOKENS.match(self.buf, at)
+            if not m or answer and m[1] in ("", "\x1b"):
                 break
             at = m.end()
-            if m[0] == PASTE:
+            if answer:
+                self.due = 0 if m[2] else self.due
+            elif m[0] == PASTE:
                 self.pasting = True
             elif m[1]:
                 out.append(("mouse", int(m[1]), int(m[2]) - 1, int(m[3]) - 1, m[4] == "m"))
-            elif m[5] and (raw or m[5][0] not in "<=>?"):   # those: answers that come late
+            elif m[5]:
                 out.append(("key", NAMES.get(m[5]), m[0]))
             elif m[6]:
                 out.append(("key", SAME.get(m[6], m[6]), m[0]))
@@ -323,9 +332,9 @@ class Input:
         return out
 
     def patience(self, raw):
-        """How long the start of something waits for the rest. raw: Esc and Alt+[ are for a session, which wants
-        them now; in the office an Esc takes a little longer."""
-        return (0.03 if len(self.buf) < 3 else 1) if raw else 0.1 if self.buf == "\x1b" else 1
+        """How long the start of something waits for the rest. A session wants Esc and Alt+[ now; in the office an
+        Esc takes a little longer."""
+        return (0.03 if len(self.buf) < 3 else 1) if self.all(raw) else 0.1 if self.buf == "\x1b" else 1
 
     def rest(self, waited, raw):
         """Nothing came after it. Pasted text may take longer. A session gets what may have been typed, that is all but
@@ -334,7 +343,7 @@ class Input:
             return []
         self.late, self.buf = self.buf, ""
         new = self.late[self.given:]
-        if not new or (self.late.startswith("\x1b[<") if raw else self.late != "\x1b"):
+        if not new or (self.late.startswith("\x1b[<") if self.all(raw) else self.late != "\x1b"):
             return []
         return [("key", "esc" if new == "\x1b" else None, new)]
 
@@ -381,8 +390,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
     and everything of Desk, count in the office's."""
 
     def __init__(self, screen):
-        self.screen, self.theme, self.input = screen, Look(), Input()
-        self.input.feed(screen.said.encode())               # the start of a paste may be in there
+        self.screen, self.theme, self.input = screen, Look(), screen.input
         self.dirty = self.quit = self.seek = self.details = self.help = False
         self.scroll = self.head = self.room = self.tall = 0
         self.mouse, self.moved, self.slid = None, 0.0, 0.0      # the pointer's cell; when it last moved, and an edge scrolled
