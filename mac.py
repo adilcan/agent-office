@@ -2,7 +2,7 @@
 """Agent Office on macOS: the sessions on this Mac, plus those of a Linux machine when one is named.
 
 The status writer and the coordinator (supervisor/) stay on the Linux machine; a Mac can have a coordinator of its own
-(macos/supervisor). This only looks, and writes the requests of the compact button:
+(macos/supervisor). This only looks:
   remote   one ssh connection runs that machine's own office.model.Reader and streams what it
            reads, a JSON line every 2 s. The same connection carries this Mac's sessions the other
            way, into <state>/remote/mac.json there: that office draws them, claude-watch tells

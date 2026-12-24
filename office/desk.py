@@ -93,7 +93,7 @@ class Compact:
             ts = f"{now:.3f}"
             os.makedirs(REQUESTS, exist_ok=True)
             write_json(os.path.join(REQUESTS, ts + ".json"),
-                       {"action": "compact", "session": s.real or s.name, "sid": s.sid, "pid": s.pid, "ts": float(ts)})
+                       {"action": "compact", "session": s.name, "sid": s.sid, "pid": s.pid, "ts": float(ts)})
             c.update(phase="wait", ts=ts, t=now)
         elif c["phase"] == "ready":
             return "handoff"
@@ -145,7 +145,6 @@ class Compact:
 class Desk:
     """The state of an office on a screen, whatever that is, and what the pointer does there. A screen adds how it
     opens things: open_link(url), open_remote(url), open_bot(), spawn(argv), copy(text)."""
-    PASTE = "Ctrl+Shift+V"
 
     def start(self, reader):
         self.conf = load_conf()
@@ -417,7 +416,7 @@ class Desk:
         self.copy("/compact")
         self.focus(s)
         self.compact.finish(s.sid, ".done")
-        self.say(f"{s.name}: /compact copied — {self.PASTE}, then Enter")
+        self.say(f"{s.name}: /compact copied — Ctrl+Shift+V, then Enter")
 
     # ------------------------------------------------------------ what a tooltip says
     def tip(self, kind, obj):
@@ -441,7 +440,7 @@ class Desk:
                     else f"{render.BOT_NAME.capitalize()} — chilling. Click: open {render.BOT_APP}")
         if kind in ("compact", "compact-off"):
             return ("Compact: the coordinator first saves this session's open work to memory, then you get\n"
-                    f"its tab with /compact on the clipboard ({self.PASTE}, Enter). Idle sessions only.")
+                    "its tab with /compact on the clipboard (Ctrl+Shift+V, Enter). Idle sessions only.")
         if kind == "item":
             tail = obj.link or ("click: go to the session" if obj.session else "")
             return f"{obj.who}: {obj.what}\n{tail}".strip()

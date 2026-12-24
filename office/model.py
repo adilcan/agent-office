@@ -57,8 +57,7 @@ class Session:
     url: str = ""              # its Remote Control page
     # not annotated on purpose: no dataclass field, so asdict() keeps it from an older checkout elsewhere
     clients = 0                # terminals attached to its tmux session (mac.py, tui.py)
-    real = ""                  # its own name, when the one shown is not (mac.py)
-    pin = ""                   # the name its pin has, when that is another one
+    pin = ""                   # the name its pin has, when that is not the one shown (mac.py)
 
 
 @dataclass

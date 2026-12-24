@@ -9,7 +9,6 @@ one once. Replaced is only what it has from Linux: how it finds the sessions, an
   claude-watch done ID...    takes them off that list
   claude-watch cost          what the check used, today and in 7 days
   claude-watch reopen        opens the sessions again that ran before a restart of the Mac or of tmux
-  claude-watch saved REQ     the session of a compact request has saved its notes;  failed REQ WHY: it has not
   claude-watch wait, guard, statusline   Claude Code calls them for the Supervisor's session, nothing to call by hand
   claude-watch human, events, scan   as on Linux
 
@@ -68,7 +67,7 @@ SEEN = W.SEEN
 # All that the Supervisor can use, see guard(): of the tools, of its shell, and of the MCP servers those that do not run on this Mac
 TOOLS = ("Bash", "Read", "Grep", "Glob", "Write", "Edit", "ListAgents", "SendMessage", "PushNotification", "ToolSearch",
          "AskUserQuestion", "WebFetch", "WebSearch")
-ORDER = re.compile(r"""\./claude-watch( +(status|new|later|inbox|done|cost|reopen|saved|failed|human|events)"""
+ORDER = re.compile(r"""\./claude-watch( +(status|new|later|inbox|done|cost|reopen|human|events)"""
                    r"""( +([\w@+:,./-]|"[^"$`\\\n]*"|'[^'\n]*')+)*)?\s*""")
 CONNECTORS = "mcp__claude_ai_"
 UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "attachments", "file_ids")     # see guard()
@@ -77,6 +76,7 @@ WINDOWS = ("five_hour", "seven_day")    # of the plan
 AUTO = 400_000                          # where Claude Code compacts by itself, on a model with a window of a million
 W.OPEN = os.path.join(W.STATE, "sessions.json")          # for office/reopen.py
 OTHERS = ("USAGE", "PENDING", "REQS", "INBOX", "CHECKS", "OPEN")       # in W: what a look can do without
+LINUX_ONLY = ("context", "compact_request")             # events: here a session compacts by itself, and saves no notes before
 LAST = [""]                             # the file that was read last
 FULL = {}                               # transcript -> (its state, how full the context is)
 
@@ -474,7 +474,7 @@ def append(events):
     """Instead of W._append_and_trim: all of them or none, and none twice, for a scan that broke off after this."""
     old = W.read_events()
     known = {e["key"] for e in old}
-    new = [{**e, "delivered": False} for e in events if e["key"] not in known]
+    new = [{**e, "delivered": False} for e in events if e["key"] not in known and e["type"] not in LINUX_ONLY]
     if new:
         write((old + new)[-500:])
 
@@ -676,42 +676,6 @@ def home():
     return os.path.dirname(os.path.abspath(sys.argv[0]))
 
 
-# ---------------------------------------------------------------- the compact button of the office
-def supervisor():
-    """Whether one runs that answers the button."""
-    try:
-        with open(os.path.join(W.STATE, "waiter")) as f:
-            pid = int(f.read().split()[1])
-    except (OSError, ValueError, IndexError):
-        return False
-    return any(r["pid"] == pid for r in sessions())
-
-
-def saved(name):
-    """The notes are saved. Said by the Supervisor, but what can be seen from here has to agree with it."""
-    r = request(name)
-    s = next((s for s in agents() if s["sessionId"] == r["sid"]), None)
-    if not s:
-        answer(name, ok=False, reason="the session has ended")
-    elif s["status"] != "idle" or W.last_turn(W.tail_entries(W.transcript(r["sid"]) or ""))[2] < r["ts"]:
-        sys.exit("Not yet: it still works, waits for the user, or has not answered since the request. Wait until it is idle.")
-    else:
-        answer(name, ok=True)
-
-
-def request(name):
-    path = os.path.join(W.REQS, os.path.basename(name))
-    r = W.load(path + ".json", None)
-    if not r or any(os.path.exists(path + end) for end in (".saved", ".done", ".expired")):
-        sys.exit("No such request, or it is over.")
-    return dict(r, path=path)
-
-
-def answer(name, **what):
-    W.save(request(name)["path"] + ".saved", {"ts": time.time(), **what})
-    print("The office shows it: " + ("the user pastes /compact there" if what["ok"] else what["reason"]))
-
-
 # ---------------------------------------------------------------- new sessions
 def new():
     """Name, folder and task come in a file: no shell and no tmux reads them, whatever they contain. Each is tried once:
@@ -801,8 +765,6 @@ def command():
     elif cmd == "reopen":
         from office import reopen
         reopen.reopen()
-    elif cmd in ("saved", "failed") and len(sys.argv) > 2:
-        saved(sys.argv[2]) if cmd == "saved" else answer(sys.argv[2], ok=False, reason=" ".join(sys.argv[3:]))
     elif cmd in ("inbox", "done", "cost", "check"):
         from office import inbox
         {"inbox": lambda: print(inbox.report()), "done": lambda: inbox.done(sys.argv[2:]), "cost": inbox.cost,
