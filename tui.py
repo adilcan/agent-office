@@ -202,7 +202,7 @@ class Screen:
         if self.tmux and os.environ.get("TMUX"):
             try:
                 name = tmux.client("client_termtype")
-            except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 name = ""
         m = re.match(r"(\w+)[ (](\d+)(?:\.(\d+))?", name)
         self.fine = bool(m) and (int(m[2]), int(m[3] or 0)) >= BLOCKS.get(m[1], (1 << 30,)) and bool(re.search(r"\x1b\[\d+;2R", got))

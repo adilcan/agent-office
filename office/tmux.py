@@ -53,11 +53,14 @@ def tty_of(pid):
 
 def client(what, env=os.environ):
     """A format of the terminal that shows the tmux of env, of several the one used last."""
-    out = subprocess.run([TMUX, "-u", "list-clients", "-t", env["TMUX_PANE"], "-F",
-                          "#{client_activity} #{client_termname} #{%s}" % what],
+    form = "#{client_activity} #{client_termname} #{%s}" % what
+    out = subprocess.run([TMUX, "-u", "display-message", "-p", form, ";", "list-clients", "-t", env.get("TMUX_PANE", ""), "-F", form],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, env=env).stdout
-    rows = [line.split(" ", 2) for line in out.splitlines()]
-    return max((r for r in rows if r[1] != OURS), key=lambda r: int(r[0]))[2]
+    last, *rows = [line.split(" ", 2) for line in out.splitlines()]
+    if last[1] == OURS:         # tmux knows the last one exactly, of the others it tells only the second: that must do,
+        rows = [r for r in rows if r[1] != OURS]                                            # or it is a ValueError
+        last, = [r for r in rows if r[0] == max(r[0] for r in rows)]
+    return last[2]
 
 
 def over_ssh():
@@ -71,7 +74,7 @@ def over_ssh():
             env = _environ(client("client_pid", env))
             if "TERM" not in env:               # every client has it: another user's, that ps does not show us
                 break
-    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
         pass
     return None
 
