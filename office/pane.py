@@ -107,14 +107,14 @@ WRAP_MAX, IMAGE_MAX = 1 << 20, 1 << 26  # tmux itself takes no longer sequence; 
 
 
 def image(keys):
-    """The keys of a kitty command as we pass them on, or "": an image for placeholders with its data in the command,
-    or the end of one. No files (t), no answer (q=2: it would arrive as typed text), nothing at the cursor."""
+    """The keys of a kitty command as we pass them on, or "": an image for placeholders with its data in the command.
+    No files (t), no answer (q=2: it would arrive as typed text), nothing at the cursor, nothing deleted."""
     a = keys.get("a", "t")
     if keys.get("t", "d") != "d" or not re.fullmatch(r"[1-9]\d{0,9}", keys.get("i", "")) or \
-            not (a == "t" or a in ("T", "p") and keys.get("U") == "1" or a == "d" and keys.get("d") in ("i", "I")):
+            not (a == "t" or a in ("T", "p") and keys.get("U") == "1"):
         return ""
     keep = [f"{k}={v}" for k, v in keys.items() if k in tuple("fsvipcrUxywhzXY") and re.fullmatch(r"-?\d{1,10}", v)
-            or k + v in ("oz", "di", "dI")]
+            or k + v == "oz"]
     return ",".join([f"a={a}", "q=2", *keep])
 
 
@@ -146,7 +146,8 @@ class Pane:
         self.back = 0                                                   # lines scrolled up
         self.want, self.sent = None, None
         self.pasted = False
-        self.raw, self.parts, self.images = b"", None, []
+        self.raw, self.images = b"", []
+        self.part_of, self.parts, self.size, self.known = None, [], 0, set()    # the image that is coming in; the numbers of all
         mine = next((os.ttyname(fd) for fd in (0, 1, 2) if os.isatty(fd)), "")
         self.query = "@pane " + "|".join(["#{%s}" % k for k in self.INFO] + ["#{P:#{?#{==:#{pane_tty},%s},1,}}" % mine])
         # The session's current window counts us as its latest terminal now. It keeps its size: ours is that one
@@ -197,7 +198,7 @@ class Pane:
         elif kind[:1] == b"%":                              # its size, its window, ...: rare enough to look
             self.stale = True
             if kind == b"%pause" and rest == self.id.encode():
-                self.raw, self.parts = b"", None
+                self.raw, self.part_of, self.parts = b"", None, []
                 self.tell(f"refresh-client -A '{self.id}:continue'")
 
     def answer(self, block, ok):
@@ -389,18 +390,24 @@ class Pane:
                 self.part(dict(k.split("=", 1) for k in ctl.decode().split(",") if "=" in k), data.decode())
 
     def part(self, keys, data):
-        """A command, or one more piece of it: they go on together, so that nothing comes between them."""
+        """A command, or one more piece of it: they go on together, so that nothing comes between them. Only an image
+        that came from here is placed."""
         if set(keys) - {"m", "q", "i"}:
-            ctl = image(keys)
-            self.parts = [ctl] if ctl else None
-        if self.parts is None:
+            ctl, number = image(keys), keys.get("i")
+            self.part_of = ctl and (keys.get("a") != "p" or number in self.known) and (ctl, number)
+            self.parts, self.size = [], 0
+        if not self.part_of:
             return
-        self.parts.append(data)
-        if keys.get("m") != "1":
-            ctl, *all_ = self.parts
+        if data:
+            self.parts.append(data)
+            self.size += len(data) + 100                    # what a short one takes in memory, about
+        if self.size > IMAGE_MAX:
+            self.part_of, self.parts = None, []
+        elif keys.get("m") != "1":
+            (ctl, number), all_ = self.part_of, self.parts or [""]
             for n, data in enumerate(all_, 1):
                 more = f"m={int(n < len(all_))}"
                 self.images.append(f"\x1b_G{ctl + ',' + more if n == 1 else more + ',q=2'};{data}\x1b\\")
-            self.parts = None
-        elif sum(map(len, self.parts)) > IMAGE_MAX:
-            self.parts = None
+            if len(self.known) < 10000:
+                self.known.add(number)
+            self.part_of, self.parts = None, []
