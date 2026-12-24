@@ -225,8 +225,9 @@ that. Drag the border to resize, click `×` to close; the session keeps running.
 - The wheel scrolls back through its output, unless its program uses the mouse. Shift+drag selects text the way
   your terminal does it, across the whole row.
 - Images show in terminals with kitty graphics and its Unicode placeholders (Ghostty, kitty), when the program
-  draws them that way and sends the data along; those drawn before you opened it appear when it draws them again.
-  Around an office in tmux, that tmux needs `allow-passthrough on` and 24-bit colours.
+  draws them that way and sends and places an image in one command (`a=T,U=1`). Those drawn before you opened it
+  appear when it draws them again. Around an office in tmux, that tmux needs `allow-passthrough on` and 24-bit
+  colours.
 - Links in its text, and what its program puts on the clipboard, stay behind.
 - Private mode closes it, and none opens in it.
 
