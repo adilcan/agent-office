@@ -121,6 +121,10 @@ def image(keys):
 
 # ---------------------------------------------------------------- the pane
 
+RESIZE = "resize-window -t %s -x %d -y %d"
+OURS = "#{==:#{window-size},manual}"    # what resize-window sets; once it is anything else, somebody wants it so
+
+
 class Pane:
     INFO = ("window_id", "window_width", "window_height", "pane_width", "pane_height", "pane_dead", "pane_in_mode",
             "history_size", "alternate_on", "cursor_x", "cursor_y", "cursor_flag", "cursor_shape", "cursor_blinking",
@@ -226,7 +230,7 @@ class Pane:
             if self.back and old:                           # new lines came in below what is shown
                 more = max(0, self.info["history_size"] - old["history_size"])
                 self.back, self.stale = min(self.back + more, self.info["history_size"]), self.stale or more > 0
-            self.fit(self.want)
+            self.resize()
 
     # ------------------------------------------------------------ its screen
     def due(self):
@@ -278,29 +282,36 @@ class Pane:
         return n - 1 if n and self.info["cursor_blinking"] else n
 
     def fit(self, size):
-        """Its window in this size, (columns, rows), as long as we are there. Not the one that shows the office, nor one
-        that somebody gave a size by hand. Not by the size of our client: tmux would resize every window by that."""
-        self.want, i = size, self.info
-        if not size or not i or i["office"] or size in (self.sent, (i["window_width"], i["window_height"])):
-            return
-        if not self.after:
-            if self.own == "manual":
-                return
-            self.window = i["window_id"]
-            undo = [tmux.TMUX, "-S", self.at[0], "resize-window", "-t", self.window, "-x", str(i["window_width"]),
-                    "-y", str(i["window_height"]), ";", "set-option", "-w" if self.own else "-wu", "-t",
-                    self.window, "window-size", self.own]
-            # it waits until we close its input, or end in any way, also killed
-            self.after = subprocess.Popen(["/bin/sh", "-c", 'read x; exec "$@"', "sh", *undo], stdin=subprocess.PIPE,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        if i["window_id"] == self.window:
-            self.sent, self.stale = size, True
-            self.tell("resize-window -t %s -x %d -y %d" % (self.window, *size))
+        """Its window in this size, (columns, rows), as long as we are there."""
+        if size != self.want:
+            self.want, self.stale = size, True
 
     def take(self):
         """The keys are here again: the size too, if somebody changed it meanwhile."""
-        self.sent = None
-        self.fit(self.want)
+        self.sent, self.stale = None, True
+
+    def resize(self):
+        """By what tmux has just said about the window. Not the one that shows the office, nor one that somebody gave a
+        size by hand. Not by the size of our client: tmux would resize every window by that."""
+        size, i = self.want, self.info
+        if not size or i["office"] or size in (self.sent, (i["window_width"], i["window_height"])) or \
+                self.window not in (None, i["window_id"]):
+            return
+        line = RESIZE % (i["window_id"], *size)
+        if self.window:
+            line = f"if-shell -F -t {self.window} '{OURS}' '{line}'"
+        elif self.own == "manual":
+            return
+        else:
+            self.window = i["window_id"]
+            undo = [tmux.TMUX, "-S", self.at[0], "if-shell", "-F", "-t", self.window, OURS,
+                    RESIZE % (self.window, i["window_width"], i["window_height"]) +
+                    f" ; set-option -w{'' if self.own else 'u'} -t {self.window} window-size {self.own}"]
+            # it waits until we close its input, or end in any way, also killed
+            self.after = subprocess.Popen(["/bin/sh", "-c", 'read x; exec "$@"', "sh", *undo], stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.sent, self.stale = size, True
+        self.tell(line)
 
     # ------------------------------------------------------------ what goes to it
     def live(self):
