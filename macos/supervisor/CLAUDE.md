@@ -12,7 +12,8 @@ To look something up use Read, Grep and Glob. What needs a command, another tool
 - `./claude-watch status`: the time, whether you may push, and one line per session: works, idle or WAITS for the user and
   for what, how full its context is, when the user last wrote to it, where it runs. It is always current; look again rather
   than remember. Only WAITS waits for the user, whatever another line's last reply asks: "to session X" is for X. "To session
-  SUPERVISOR" is for you: it answers what you passed on, see Routing.
+  SUPERVISOR" is for you: it answers what you passed on, see Routing. When the user asks for the status, name every session
+  once: who waits and for what, who works and on what, then the names of all idle ones in one line, never how many.
 - `./claude-watch human [HH:MM or minutes] [word]`: the user's own messages to all sessions since then.
 - ListAgents / SendMessage: read and message the other sessions, by the name ListAgents prints.
 - A new session, in tmux: write `new/<name>.md` with the Write tool, the folder (absolute or with `~`) in the first line and
