@@ -66,8 +66,10 @@ while True:
 
 
 def short(name):
-    """A session named by the time, 2026-01-31_0930_login-bug, shows as its topic. It is found by its real name."""
-    return re.sub(r"^\d{4}-\d\d-\d\d_\d{4}_(?=.)", "", name)
+    """A session named by the time, 2026-01-31_0930_login-bug, shows as its topic. It is found by its real name. One whose
+    topic is the coordinator's name keeps all of it: it is not the coordinator."""
+    topic = re.sub(r"^\d{4}-\d\d-\d\d_\d{4}_(?=.)", "", name)
+    return name if topic.upper() == model.COORDINATOR else topic
 
 
 class Remote(threading.Thread):
@@ -219,6 +221,7 @@ class Local(threading.Thread):
                               cwd=r.get("cwd", ""), turn_end=end, **act)
             ids = r.get("bridgeSessionIds") or []
             s.real, s.human, s.app, s.web = name, human, r["sessionId"], WEB + ids[-1] if ids else ""
+            s.pin = f"{LABEL} · {name}"
             rows.append(s)
         return rows
 
@@ -248,6 +251,7 @@ class Local(threading.Thread):
                               context=int(self.watch.context_pct(path)[0] or 0), cwd=r.get("cwd", ""),
                               turn_end=end, cpu=cpu, rss=rss, cpu_hist=tuple(self._hist.get(r["pid"], ())), **act)
             s.real, s.human, s.web = name, human, WEB + r["bridgeSessionId"] if r.get("bridgeSessionId") else ""
+            s.pin = f"{LABEL} · {name}"
             s.app = (r.get("hostSessionId") or "") if r.get("entrypoint") == "claude-desktop" else ""
             s.tmux, shown = panes.get(self._tty.get(r["pid"]), ((), []))
             s.clients, s.iterm = len(shown), any(shown)
@@ -292,7 +296,8 @@ class Reader:
             if now - at < GONE_AFTER:
                 for r in rows:
                     s = model.Session(**r)
-                    s.real, s.name, s.host, s.app = s.name, short(s.name), HOST, ""
+                    s.real = s.pin = s.name
+                    s.name, s.host, s.app = short(s.name), HOST, ""
                     s.url = APP + bridge[s.sid] if bridge.get(s.sid) else ""
                     off.sessions.append(s)
                 off.items = model.waiting(off.sessions) + [model.Item(**i) for i in items]

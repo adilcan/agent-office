@@ -24,8 +24,8 @@ def owners(off):
     out = {s.sid: ids[s.sid] for s in ours if s.sid in ids}
     spare = {p.get("name"): p for p in off.pins if p["sid"] not in out}
     for s in ours:
-        if s.sid not in out and (s.real or s.name) in spare:
-            out[s.sid] = spare.pop(s.real or s.name)
+        if s.sid not in out and (s.pin or s.name) in spare:
+            out[s.sid] = spare.pop(s.pin or s.name)
     return out
 
 
@@ -66,7 +66,7 @@ def place(off, s, at, slot):
     row.insert(slot, s)
     now = {id(own[o.sid]): i for i, o in enumerate(row) if o.sid in own and o.sid != s.sid}
     out = [dict(p, slot=now.get(id(p), p["slot"])) for p in remove(off, s.sid)]
-    return (out + [{"sid": s.sid, "name": s.real or s.name, "at": at, "slot": slot}])[-KEEP:]
+    return (out + [{"sid": s.sid, "name": s.pin or s.name, "at": at, "slot": slot}])[-KEEP:]
 
 
 def remove(off, sid):
