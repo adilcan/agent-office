@@ -45,6 +45,7 @@ def arrange(off):
         for slot, pair in sorted(fixed[at], key=lambda f: f[0]):
             last = min(max(slot, last + 1), len(row))
             row.insert(last, pair)
+    first.sort(key=lambda p: bool(p[0].host))           # the other machine's after our own
     return first + free[DECK], free[REST]
 
 

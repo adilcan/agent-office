@@ -312,7 +312,7 @@ class Desk:
         return at, slot, bar and tuple(v * g for v in bar)
 
     def drag_label(self, s, at, slot):
-        place = slot + 1 + (at == pins.DECK and any(render.is_coord(o) for o in self.off.sessions))
+        place = slot + 1 + (at == pins.DECK and sum(render.is_coord(o) for o in self.off.sessions))
         return f"{s.name}  →  {'on deck' if at == pins.DECK else 'resting'}, place {place}"
 
     def pin_menu(self, s):

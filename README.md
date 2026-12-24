@@ -243,7 +243,11 @@ What to know:
 - The folder holds links into the checkout, so `git pull` brings new rules at the next start. Yours go into a `CLAUDE.md`
   there, its own notes are in `notes.md`. Uninstalling leaves both.
 - It is not renamed, not by `/rename` either: the office and the other sessions find it by its name.
-- With `--host` the Linux office shows it as `mac · SUPERVISOR`, an ordinary session.
+- With `--host` the Linux office shows it as `mac · SUPERVISOR`, an ordinary session. The Mac's office has it first, and the one of
+  the Linux machine after it.
+- If you set `AGENT_OFFICE_STATE`, set it for `install.sh`, `start` and `claude-watch` as well.
+- Uninstalling removes what the Supervisor wrote, file by file. What stays is named: files that were there before, such as a
+  `pending.json` of your own, and your settings.
 
 Tested with Claude Code 2.1.358 and tmux 3.8.
 
