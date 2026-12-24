@@ -290,8 +290,8 @@ today and in 7 days. Or ask for it.
 
 | Run (Sonnet) | Time | Tokens new / from the cache | API price |
 | --- | --- | --- | --- |
-| the first one, one real day: 6 found | 42 s | 73,000 / 103,000 | $0.37, and $0.05 once to find out who you are |
-| two more, each 50 minutes later | 20 and 28 s | 25,000 / 58,000 and 38,000 / 104,000 | $0.13 and $0.20 |
+| the first one, a full real day: 10 found | 71 s | 117,000 / 545,000 | $0.62, and $0.06 once to find out who you are |
+| two later ones, each over 50 minutes | 20 and 28 s | 25,000 / 58,000 and 38,000 / 104,000 | $0.13 and $0.20 |
 
 - A run looks at what came since the last one, so it costs by how much you get. It needs the model also when there is nothing
   new: only through Claude can it reach the connectors. Every 30 minutes for 10 hours are 20 runs a day. More than an hour
