@@ -7,6 +7,7 @@ A run is a `claude -p` that reads and cannot do anything else. It works on copie
 its end, all at once, so that one that is stopped or fails leaves nothing behind and the next one looks again."""
 import collections
 import contextlib
+import email.utils
 import fcntl
 import io
 import json
@@ -38,6 +39,9 @@ SERVERS = {"slack": "https://*.slack.com/*", "gmail": "https://gmail*.googleapis
 PERMALINK = re.compile(r"(https://[\w.-]+\.slack\.com)/archives/(\w+)/p(\d{10})(\d{6})\b(?:\?\S*?thread_ts=(\d+\.\d+))?")
 ID = "^([CDG][A-Z0-9]+:[0-9]+\\.[0-9]+|[0-9A-Za-z]+:[0-9A-Za-z]+)$"        # of a Slack message, of a mail
 NAMES = {"slack": "Slack", "gmail": "Gmail"}
+TO_YOU, MENTIONS, MAILS = "messages to you", "mentions of you", "the inbox"
+PLAIN = ("channel_id", "sort", "sort_dir", "view", "response_format", "include_context", "include_bots", "max_context_length",
+         "includeTrash")                # arguments that make no search find less
 UNUSED = ["mcp__*__slack_*_" + x for x in ("list*", "canvas*", "file*", "emojis", "reactions", "members", "channels", "public")] + \
          ["mcp__*mail*__" + x for x in ("list_*", "get_draft", "download_*")]        # they read, but only cost here
 
@@ -52,8 +56,10 @@ On this machine:
 - The id of a mail is "<thread id>:<id of the last message in it>", in inspected_ids too: a new mail in a thread is new.
   That of a Slack message has the conversation's own id, also for a direct message (D...), never a person's (U...); read a
   conversation by that id too.
-- The two searches in Slack, the reads of the channels named above and the search in Gmail are made in every run.
-- resolved: only what you have seen in the item's own conversation in this run.
+- The two searches in Slack, the reads of the channels named above and the search in Gmail are made in every run, as they stand
+  above: no other words or limits in them. Then fetch the further pages of each until there are none.
+- resolved: only after a later message in the item's own conversation, read in this run. What 7 says of a message elsewhere
+  does not hold here.
 - People by their name, not by an id: slack_read_user_profile has it when a result does not.
 - when: YYYY-MM-DDTHH:MM, local time."""
 WHO = """Find out who the user is, with as few calls as you can. Slack: slack_read_user_profile without a user id, and
@@ -194,52 +200,118 @@ def ask(s, prompt, system, schema):
     return out, told
 
 
-def unread(s, me, told):
-    """The sources that were not looked at with all that a run has to look at."""
-    seen, uid = set(), me["slack_id"]
-    for tool, args, _ in told:
-        query = json.dumps(args)
-        if "slack_search_public" in tool:
-            seen.add("to them" if re.search(rf"to:(me\b|<@{uid})", query) else "mentions" if re.search(rf"(?<!from:<@)\b{uid}\b", query) else "")
-        elif "slack_read_channel" in tool:
-            seen.add(args.get("channel_id"))
-        elif "search_threads" in tool:
-            seen.add("mail")
-    needed = {"slack": {"to them", "mentions", *s["channels"]}, "gmail": {"mail"}}
-    return [x for x in s["sources"] if needed[x] - seen]
+def number(x):
+    return float(x) if re.fullmatch(r"\d+(\.\d+)?", str(x)) else float("nan")
+
+
+def asked(tool, args, uid, since, day):
+    """Which look a call was, if one, and what made it find less than that look: arguments, or words of the search. Leaving
+    out a word only makes it wider. since, day: as the prompt has them."""
+    less, words = [], set()
+    for k, v in args.items():
+        if k in ("keywords", "filters", "query"):
+            words |= {x.strip("\"',[]") for x in (" ".join(map(str, v)) if isinstance(v, list) else str(v or "")).split()}
+        elif not (not v or k in PLAIN or k in ("after", "oldest") and number(v) <= since or k == "content_types" and "messages" in v or
+                  k in ("limit", "pageSize") and number(v) >= (100 if "read_channel" in tool else 20)):
+            less.append(k)
+    if tool.endswith("slack_read_channel"):
+        return args.get("channel_id"), less
+    if tool.endswith("search_threads"):
+        look, plain = MAILS, {"in:inbox", "-category:promotions", "-category:social", "-category:updates"}
+    elif tool.endswith("slack_search_public_and_private"):
+        look, plain = (TO_YOU, {"to:me", f"to:<@{uid}>"}) if words & {"to:me", f"to:<@{uid}>"} else (MENTIONS, {f"<@{uid}>"})
+        if not words & plain:
+            return None, less
+        plain |= {"-from:me", f"-from:<@{uid}>"}
+    else:
+        return None, less
+    for x in sorted(words - plain - {""}):
+        date = re.fullmatch(r"after:(\d{4})[/-](\d\d)[/-](\d\d)", x)
+        if not (date and "-".join(date.groups()) <= day or look == MAILS and x[:6] == "after:" and number(x[6:]) <= since):
+            less.append(x)
+    return look, less
+
+
+def unread(s, me, told, since, day):
+    """What a run has to look at and did not, in words. It counts only when a call that succeeded asked for all of it."""
+    looks, missed = {}, []
+    for tool, args, texts in told:
+        look, less = asked(tool, args, me["slack_id"], since, day)
+        if looks.get(look) != "":                       # one that counts is enough, whatever else was tried
+            looks[look] = "its answer cannot be read" if texts is None else less and f"asked with {', '.join(less)}" or ""
+    for x, needed in (("slack", [TO_YOU, MENTIONS, *s["channels"]]), ("gmail", [MAILS])):
+        missed += [f"{NAMES[x]}, {look}" + (f" ({looks[look]})" if look in looks else "")
+                   for look in needed if x in s["sources"] and looks.get(look) != ""]
+    if missed:
+        return f"Not read, or not all of it: {'; '.join(missed)}." + ("" if any("(" in m for m in missed) else " Connected in Claude?")
 
 
 def messages(told, address):
-    """{(source, id): link} of the messages that the tools have shown, from how their results are built."""
-    table = {}
-    for tool, args, texts in told:
+    """What the tools have shown, from how their results are built: {(source, conversation): {message: (when, link)}}. A call of
+    Gmail with a result that is built otherwise loses its texts: it is as good as failed."""
+    shown = collections.defaultdict(dict)
+    for n, (tool, args, texts) in enumerate(told):
         if "slack" not in tool:
-            for text in texts:
-                with contextlib.suppress(ValueError):       # words, no result
-                    table.update({("gmail", f"{thread}:{mail}"): link for thread, mail, link in mails(json.loads(text))})
-            continue
-        text = "\n".join(texts)
-        threads = {(c, f"{a}.{b}"): thread for _, c, a, b, thread in PERMALINK.findall(text)}
-        times = set(re.findall(r"\b\d{10}\.\d{6}\b", PERMALINK.sub("", text)))
-        if "slack_read_" in tool:                           # the call says where it is, a result may not
-            threads = {**{(args.get("channel_id"), ts): args.get("message_ts", "") for ts in times}, **threads}
-        else:                                               # what stands around a message that was found has no link of its own
-            times -= {ts for _, ts in threads}
-            threads.update({(c, ts): "" for c, _ in list(threads) for ts in times})
-        for (c, ts), thread in threads.items():
-            link = f"{address}/archives/{c}/p{ts.replace('.', '')}" + (f"?thread_ts={thread}&cid={c}" if thread not in ("", ts) else "")
-            table["slack", f"{c}:{ts}"] = max(link, table.get(("slack", f"{c}:{ts}"), ""))      # the longer one has the thread
-    return table
+            try:
+                found = [m for text in texts or [""] for m in mails(json.loads(text))]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                told[n], found = (tool, args, None), []
+            for thread, mail, at, link in found:
+                was = shown["gmail", thread].get(mail, (None, ""))      # another call may tell more of it
+                shown["gmail", thread][mail] = at or was[0], link or was[1]
+        else:
+            text = "\n".join(texts)
+            rows = [(c, f"{a}.{b}", thread) for _, c, a, b, thread in PERMALINK.findall(text)
+                    if f"{a}.{b}" in PERMALINK.sub("", text)]           # else only somebody's text has the link
+            if "slack_read_" in tool:                       # the call says where it is, the result does not
+                rows += [(args.get("channel_id"), ts, args.get("message_ts", "")) for ts in re.findall(r"\b\d{10}\.\d{6}\b", text)]
+            for c, ts, thread in rows:
+                link = f"{address}/archives/{c}/p{ts.replace('.', '')}" + (f"?thread_ts={thread}&cid={c}" if thread not in ("", ts) else "")
+                shown["slack", c][ts] = float(ts), max(link, shown["slack", c].get(ts, (0, ""))[1])     # the longer one has the thread
+    return shown
 
 
-def mails(node):
-    """(thread, message, link) of all that stand in a result of Gmail, whatever is around them."""
+def mails(node, top=True):
+    """(thread, message, when, link) of all that stand in a result of Gmail, whatever is around them. An error: it is none."""
     if isinstance(node, dict):
-        for m in node.get("messages") or ([node] if "threadId" in node else []):
-            yield node.get("threadId") or node.get("id"), m.get("id"), m.get("viewUrl") or node.get("viewUrl") or ""
+        for m in node.get("messages", []):
+            yield node.get("id") or m["threadId"], m["id"], sent(m), m.get("viewUrl") or node.get("viewUrl") or ""
+        if "threadId" in node and "messages" not in node:
+            yield node["threadId"], node["id"], sent(node), node.get("viewUrl") or ""
         node = [x for k, x in node.items() if k != "messages"]
+    elif top:
+        raise ValueError("no object")
     for x in node if isinstance(node, list) else []:
-        yield from mails(x)
+        yield from mails(x, False)
+
+
+def sent(mail):
+    """When, or None: seconds or milliseconds, ISO, or as in the head of a mail."""
+    for x in (str(mail.get(k) or "") for k in ("internalDate", "date")):
+        at, iso = number(x), re.fullmatch(r"(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?(?:\.\d+)?)? ?(Z|[+-]\d\d:?\d\d)?", x)
+        with contextlib.suppress(ValueError, TypeError, IndexError, OverflowError):
+            if iso:
+                day, clock, seconds, zone = iso.groups()
+                at = datetime.strptime(f"{day} {clock or '00:00'}{seconds or ':00'}{zone or ''}", "%Y-%m-%d %H:%M:%S" + "%z" * bool(zone)).timestamp()
+            elif re.match(r"(\w{3}, *)?\d\d? \w{3} \d{4} \d\d:\d\d", x):
+                at = email.utils.parsedate_to_datetime(x).timestamp()
+        at = at / 1000 if at > 1e11 else at
+        if 1e8 < at < 4e9:
+            return at
+
+
+def began(row):
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        return datetime.fromisoformat(row["since"]).timestamp()
+
+
+def moved(row, shown):
+    """Whether something came later than the row in its own conversation. Without that no run takes it off or replaces it."""
+    since = row and began(row)
+    if not since:
+        return False
+    conversation, own = str(row.get("ref")).partition(":")[0], str(row.get("id")).partition(":")[2]
+    return any(at and int(at) > since for m, (at, _) in shown.get((row.get("kind"), conversation), {}).items() if m != own)
 
 
 def workspace(told):
@@ -281,8 +353,7 @@ def who(s):
 
 def run(s):
     """Returns why it failed, or None."""
-    tmp, bad, before = os.path.join(C.DIR, "run"), [], items()
-    known = {i.get("id") for i in before}               # breaks here if the list is not right, before it costs something
+    tmp, bad, shown, before = os.path.join(C.DIR, "run"), [], {}, items()
     old = strict(SEEN, {"last_ok": time.time() - FIRST, "seen": []}, lambda d: isinstance(d, dict) and isinstance(d.get("seen"), list) and
                  isinstance(d.get("last_ok"), (int, float)))
     shutil.rmtree(tmp, ignore_errors=True)              # of one that was stopped
@@ -302,26 +373,28 @@ def run(s):
 
     def answer(prompt, _):
         start, out = time.time(), None
+        since, day = re.match(r"SINCE=(\d+)\n.*\nDAY=(.+)", prompt).groups()
         try:
             out, told = ask(s, prompt, system, schema)
-            shown, missed = messages(told, me["slack_url"]), unread(s, me, told)
+            shown.update(messages(told, me["slack_url"]))
         except Exception as e:
             bad.append(str(e))
             log(start, out, failed=True)
             raise
-        res = out.get("structured_output") or {}
-        read = {id.partition(":")[0] for _, id in shown}
-        found = [dict(f, link=shown[f["source"], f["id"]]) for f in res.get("findings") or [] if (f["source"], f["id"]) in shown]
+        res, missed = out.get("structured_output") or {}, unread(s, me, told, float(since), day)
+        found = [shown_as(f, shown) for f in res.get("findings") or []]
         if out.get("is_error"):
             bad.append(str(out.get("result") or out.get("subtype")))
         elif missed:
-            bad.append(" and ".join(NAMES[x] for x in missed) + " could not be read, or not all of it. Connected in Claude?")
-        elif len(found) < len(res.get("findings") or []):
+            bad.append(missed)
+        elif None in found:
             bad.append("It named a message that Slack or Gmail did not show it.")
         log(start, out, failed=bad)
         if "findings" in res:
-            res.update(findings=found, inspected_ids=[id for _, id in shown if id in (res.get("inspected_ids") or [])],
-                       resolved=[r for r in res.get("resolved") or [] if r["id"].partition(":")[0] in read])
+            rows, ids = {i.get("id"): i for i in before}, {f"{c}:{m}" for (_, c), there in shown.items() for m in there}
+            res.update(findings=list({f["id"]: f for f in found if f}.values()),
+                       inspected_ids=[i for i in res.get("inspected_ids") or [] if i in ids],
+                       resolved=[r for r in res.get("resolved") or [] if moved(rows.get(r["id"]), shown)])
         return out
 
     # claude-checker does the rest, on copies
@@ -335,40 +408,56 @@ def run(s):
     try:
         with contextlib.redirect_stderr(said):
             C.main()
-        publish(known, old if bad else None)
+        publish(before, shown, old if bad else None)
     except SystemExit:
         bad = bad or [said.getvalue().strip()]
     shutil.rmtree(tmp, ignore_errors=True)
     return bad[0][:300] if bad else None
 
 
-def publish(known, old):
+def shown_as(f, shown):
+    """A finding with what the results say of its message, or None. In a mail thread that is the newest one, whichever was named."""
+    conversation, _, m = f["id"].partition(":")
+    there = shown.get((f["source"], conversation), {})
+    if f["source"] == "gmail" and there:
+        last = list(there)[-1]                              # where a date is missing: the order of the result
+        m = max(there, key=lambda m: (there[m][0], m == last)) if all(at for at, _ in there.values()) else last
+    if m in there:
+        at, link = there[m]
+        return dict(f, id=f"{conversation}:{m}", link=link, when=datetime.fromtimestamp(at or time.time()).isoformat()[:19])
+
+
+def publish(before, shown, old):
     """The run's copies into the real files. The list may have changed meanwhile: only what the run itself found or
-    crossed off changes. old: a source could not be read, so the next run starts from the same time again."""
-    gone = known - {i.get("id") for i in W.load(C.PENDING, {}).get("items", [])}
+    crossed off changes. old: something could not be read, so the next run starts from the same time again, and
+    is not told to skip what this one has seen."""
+    gone = {i.get("id") for i in before} - {i.get("id") for i in W.load(C.PENDING, {}).get("items", [])}
     found = [f for name in os.listdir(C.INBOX) for f in W.load(os.path.join(C.INBOX, name), {})["findings"]]
+
+    def edit(rows):
+        for new in map(entry, found):                   # it takes the place of the mails before it, not that of a later one
+            rows = [r for r in rows if r.get("ref") != new["ref"] or r.get("id") == new["id"] or not moved(r, shown)]
+            if not any(r.get("ref") == new["ref"] and (r.get("id") == new["id"] or (began(r) or 0) > began(new)) for r in rows):
+                rows = rows + [new]
+        return [r for r in rows if r.get("id") not in gone]
+
+    there = items()
+    fresh = {r["id"] for r in edit(there) if r not in there}
     for f in sorted(found, key=lambda f: f["urgency"] != "urgent"):     # one event each: a wake takes as many as fit
-        event("finding", f"finding:{f['id']}", **f)
-    if found:
-        refs = {entry(f)["ref"] for f in found}         # a new mail in a thread takes the place of the one before
-        change(lambda rows: [r for r in rows if r.get("ref") not in refs] + [entry(f) for f in found])
+        if f["id"] in fresh:
+            event("finding", f"finding:{f['id']}", **f)
+    if fresh or gone:
+        change(edit)
     if gone:
-        change(lambda rows: [r for r in rows if r.get("id") not in gone])
         with open(C.RESOLVED) as f, open(RESOLVED, "a") as to:
             to.write(f.read())
-    st = W.load(C.CSTATE, {})
-    W.save(SEEN, dict(st, last_ok=old["last_ok"]) if old else st)
+    W.save(SEEN, {**old, "seen": (old["seen"] + [f["id"] for f in found])[-1000:]} if old else W.load(C.CSTATE, {}))
 
 
 def entry(f):
     """A finding as a row of the inbox (README: pending.json). ref is what the next runs read again."""
-    conversation, _, ts = f["id"].partition(":")
-    try:
-        since = datetime.fromtimestamp(float(ts)).isoformat() if f["source"] == "slack" else datetime.fromisoformat(f["when"]).isoformat()
-    except (ValueError, OverflowError, OSError):
-        since = datetime.now().isoformat()
-    return {"id": f["id"], "kind": f["source"], "ref": f["id"] if f["source"] == "slack" else conversation, "who": f["from"],
-            "where": f["where"], "what": f["summary"], "since": since[:19], "link": f["link"]}
+    return {"id": f["id"], "kind": f["source"], "ref": f["id"] if f["source"] == "slack" else f["id"].partition(":")[0], "who": f["from"],
+            "where": f["where"], "what": f["summary"], "since": f["when"], "link": f["link"]}
 
 
 # ---------------------------------------------------------------- the list

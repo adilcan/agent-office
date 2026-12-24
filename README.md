@@ -300,7 +300,9 @@ today and in 7 days. Or ask for it.
 - A run has 8 tools of the two connectors, all of them reading, and nothing else: no files, no commands, no other server.
 - It runs only while the Supervisor does. The first run looks back a day, one after a break up to 7 days. When it fails, the
   next one starts from the same time again, and the Supervisor tells you once. So it does when a run left out one of its searches
-  or channels.
+  or channels, or asked for less.
+- A run takes something off the list only after a later message in the same conversation. What you settled elsewhere, by phone
+  or in another mail, stays until you say so. With more than 20 hits in one search it may miss some.
 - What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`.
 
 Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
