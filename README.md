@@ -246,8 +246,8 @@ What to know:
 - With `--host` the Linux office shows it as `mac · SUPERVISOR`, an ordinary session. The Mac's office has it first, and the one of
   the Linux machine after it.
 - If you set `AGENT_OFFICE_STATE`, set it for `install.sh`, `start` and `claude-watch` as well.
-- Uninstalling removes what the Supervisor wrote, file by file. What stays is named: files that were there before, such as a
-  `pending.json` of your own, and your settings.
+- Uninstalling removes `~/.local/state/claude-supervisor/` as a whole when `install.sh` made it. If the folder was there before,
+  nothing in it is touched. What stays is named, your settings always do.
 
 Tested with Claude Code 2.1.358 and tmux 3.8.
 
@@ -300,7 +300,7 @@ today and in 7 days. Or ask for it.
 - A run has 8 tools of the two connectors, all of them reading, and nothing else: no files, no commands, no other server.
 - It runs only while the Supervisor does. The first run looks back a day, one after a break up to 7 days. When it fails, the
   next one starts from the same time again, and the Supervisor tells you once.
-- What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`. Uninstalling removes it.
+- What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`.
 
 Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
 Claude Code itself asks with the text and the address in front of you. It asks every time, also in auto mode and after
