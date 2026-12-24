@@ -5,6 +5,9 @@ one once. Replaced is only what it has from Linux: how it finds the sessions, an
   claude-watch status        who works, who is idle, who waits for the user and for what
   claude-watch new           starts a session for every file new/NAME.md: the folder in the first line, then the task
   claude-watch later         wakes the Supervisor in 10 minutes, for a push it held back
+  claude-watch inbox         the Slack messages and mails that wait for the user, and how the check for them is set
+  claude-watch done ID...    takes them off that list
+  claude-watch cost          what the check used, today and in 7 days
   claude-watch wait, guard   hooks of the Supervisor's session, nothing to call by hand
   claude-watch human, events, scan   as on Linux
 
@@ -32,15 +35,15 @@ if HERE not in sys.path:                # run as a script
 from office.tmux import TMUX, tmux_panes  # noqa: E402
 
 
-def load_watch():
-    path = os.path.join(HERE, "supervisor", "bin", "claude-watch")
-    loader = importlib.machinery.SourceFileLoader("claude_watch", path)
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_watch", loader))
+def load(name):
+    """A script of supervisor/bin as a module."""
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(HERE, "supervisor", "bin", name))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(mod)
     return mod
 
 
-W = load_watch()
+W = load("claude-watch")
 W.PINNED = W.MEMORY_IDX = ""            # no tabs to restore here, and no notes that all sessions share
 W.nudge = lambda keys: None
 
@@ -53,6 +56,7 @@ QUIET = os.path.join(W.HOME, ".config", "claude-supervisor", "quiet.json")
 LATER = os.path.join(W.STATE, "later.json")
 HANDED = os.path.join(W.STATE, "handed.json")           # the events of the last wake, until they have arrived
 KEYS = re.compile(r"tmux|osascript|TIOCSTI|claude\s+-|\.claude/settings")     # ways to answer for the user in another session
+UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "attachments", "file_ids")     # see guard()
 WHERE = {}                              # pid -> where it runs, from the last look
 
 
@@ -167,9 +171,13 @@ def scan():
         W.scan()
         due = W.load(LATER, 0)
         if due and due <= time.time():
-            with W.Lock():
-                W._append_and_trim([{"type": "held", "ts": time.time(), "time": when(due), "key": f"held:{due}"}])
+            event("held", f"held:{due}")
             os.remove(LATER)
+
+
+def event(kind, key, **more):
+    with W.Lock():
+        W._append_and_trim([{"type": kind, **more, "ts": time.time(), "time": when(time.time()), "key": key}])
 
 
 def when(ts):
@@ -207,6 +215,9 @@ def status():
         if r["status"] == "idle" and r.get("waitingFor"):
             what += f" ({r['waitingFor']} still runs)"
         print(f"{r['name']}: {what}  [user wrote {when(r['human_ts'])}; {r['where']}; {r.get('cwd')}]")
+    items = len(W.load(W.PENDING, {}).get("items", []))
+    if items:
+        print(f"Slack and mail: {items} wait for the user, see ./claude-watch inbox")
 
 
 # ---------------------------------------------------------------- waking the Supervisor
@@ -222,6 +233,7 @@ def wait():
     """Claude Code starts this in the background when the Supervisor's session begins, at every prompt and at the end
     of a turn (asyncRewake). It looks every 20 s, without a model. Exit code 2 wakes the session with what is printed.
     Another one starts with that turn, so there is one at any time, also after Esc or an API error."""
+    from office import inbox
     hook, claude, ended = json.load(sys.stdin), os.getppid(), []
     signal.signal(signal.SIGTERM, lambda *a: ended.append(1))   # only between two scans: an event is written in two steps
 
@@ -253,6 +265,7 @@ def wait():
             if not ended:
                 try:
                     scan()
+                    inbox.begin(claude)
                 except Exception:       # one odd file must not end the watching; "status" stumbles over it too, and says so
                     nap(EVERY)
             if not ended and hand_over(hook.get("transcript_path") or "", claude):
@@ -306,10 +319,23 @@ def arrived(last):
 
 
 def guard():
-    """A hook before every command of the Supervisor. A deny rule does not look into what a command gets on its stdin."""
-    if KEYS.search((json.load(sys.stdin).get("tool_input") or {}).get("command") or ""):
-        print("The Supervisor does not type into other sessions, nor give them permissions: that is the user's to do. "
-              "A new session: ./claude-watch new", file=sys.stderr)
+    """A hook before every command of the Supervisor, and before it sends a message or a mail."""
+    call = json.load(sys.stdin)
+    args, no = call.get("tool_input") or {}, ""
+    if not call["tool_name"].startswith("mcp__"):
+        # a deny rule does not look into what a command gets on its stdin
+        if KEYS.search(args.get("command") or ""):
+            no = ("The Supervisor does not type into other sessions, nor give them permissions: that is the user's to do. "
+                  "A new session: ./claude-watch new")
+        elif "claude-supervisor/inbox.json" in (args.get("command") or ""):
+            no = "The settings of the check are changed with the Edit or Write tool only: the user has to see the change."
+    # Claude Code asks the user and shows them what is sent. It cannot show what is not in the call.
+    elif any(args.get(k) for k in UNSEEN):
+        no = f"The user would not see in the permission prompt what goes out. Leave out {', '.join(k for k in UNSEEN if args.get(k))}."
+    elif call["tool_name"].endswith("__reply") and not args.get("to"):
+        no = "Say in `to` (and `cc`) who gets it: the user would not see it in the permission prompt."
+    if no:
+        print(no, file=sys.stderr)
         sys.exit(2)
 
 
@@ -356,10 +382,14 @@ def start(path):
             f"That is the user's to answer, in the tmux session {tmux}")
 
 
+def claude_path():
+    return shutil.which("claude", path=os.environ.get("PATH", "") + ":" + os.path.expanduser("~/.local/bin:/opt/homebrew/bin"))
+
+
 def run(path):
     """In the new pane: becomes Claude Code."""
     name, folder, task = order(path)
-    claude = shutil.which("claude", path=os.environ.get("PATH", "") + ":" + os.path.expanduser("~/.local/bin:/opt/homebrew/bin"))
+    claude = claude_path()
     os.chdir(folder)
     os.remove(path)
     os.execv(claude, [claude, f"--name={name}", "--", task])
@@ -372,6 +402,9 @@ def main():
         ours[cmd]()
     elif cmd == "run":
         run(sys.argv[2])
+    elif cmd in ("inbox", "done", "cost", "check"):
+        from office import inbox
+        {"inbox": inbox.show, "done": lambda: inbox.done(sys.argv[2:]), "cost": inbox.cost, "check": lambda: inbox.check(int(sys.argv[2]))}[cmd]()
     elif cmd in ("human", "events"):
         W.main()
     else:
