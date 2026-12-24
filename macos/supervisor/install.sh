@@ -2,7 +2,7 @@
 # Sets up the Supervisor for the Claude Code sessions of this Mac: a folder with two links into this checkout.
 #   install.sh [--dir DIR] [--uninstall]
 #     --dir        the folder it lives in, default ~/supervisor
-#     --uninstall  removes the links and what the watcher wrote; everything else in the folder stays
+#     --uninstall  removes the links and what was written from here; everything else stays, and is named
 set -e
 dir=~/supervisor uninstall=0
 while (( $# )); do
@@ -15,7 +15,7 @@ done
 dir=${dir:a} here=${0:A:h}
 typeset -A links=(start $here/start claude-watch ${here:h:h}/office/watch.py)
 ours() { [[ -L $1 && $(readlink $1) == */(macos/supervisor/start|office/watch.py) ]] }     # also of a checkout that has moved
-state=~/.local/state/claude-supervisor
+state=${AGENT_OFFICE_STATE:-$HOME/.local/state/claude-supervisor}
 
 if (( uninstall )); then
   ours $dir/start || { echo "Not installed in $dir. Another folder: --dir" >&2; exit 1; }
@@ -23,10 +23,20 @@ if (( uninstall )); then
     echo "SUPERVISOR still runs. End it first (/exit), then uninstall." >&2; exit 1
   fi
   for f in ${(k)links}; do ours $dir/$f && rm $dir/$f; done
-  rm -f $state/{waiter,scan.lock,handed.json,later.json,seen.json,status.json,events.jsonl,events.jsonl.lock}
-  rm -rf $state/{checker,inbox,pending.json,pending.lock,pending-resolved.jsonl}
-  rm -rf $state/{sessions.json,reopen.lock,usage.json,usage.lock,requests,nudge.log}
-  rmdir $dir/new $dir $state 2>/dev/null || true
+  # One by one: the folder is the office's, and other scripts write there too. Names they also use go only when it ran here.
+  gone=($state/{waiter,handed.json,later.json,sessions.json,seen.json.new,reopen.lock,usage.lock,pending.lock})
+  if [[ -e $state/scan.lock ]]; then
+    gone+=($state/{seen.json,status.json,events.jsonl,events.jsonl.lock,nudge.log,scan.lock} $state/requests/<->.<->.(json|saved|done|expired)(N))
+  fi
+  if [[ -e $state/checker/lock ]]; then
+    gone+=($state/checker/{state,me,tried,failed}.json $state/checker/{runs.jsonl,lock} $state/checker/run/{state.json,list.json,resolved,runs}
+           $state/checker/run/inbox/<->.json(N))
+  fi
+  by='"by": "Supervisor"'                 # see OURS in office/watch.py
+  if grep -qs $by $state/usage.json; then gone+=($state/usage.json); fi
+  if grep -qs $by $state/pending.json; then gone+=($state/pending.json $state/pending-resolved.jsonl); fi
+  rm -f $gone
+  for d in $state/{checker/run/inbox,checker/run,checker,inbox,requests} $dir/new $dir $state; do rmdir $d 2>/dev/null || true; done
   echo "Removed the Supervisor from $dir"
   for d in $dir $state ~/.config/claude-supervisor; do [[ -e $d ]] && echo "Left: $d  ($(ls -A $d | tr '\n' ' '))"; done
   exit 0

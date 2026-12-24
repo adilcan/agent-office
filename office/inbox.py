@@ -21,7 +21,7 @@ import threading
 import time
 from datetime import datetime
 
-from .watch import HERE, WINDOWS, W, alone, claude_path, event, load, plan, when
+from .watch import HERE, OURS, WINDOWS, W, alone, claude_path, event, load, plan, when
 
 C = load("claude-checker")
 C.LOOK_BACK = 7 * 86400                 # the Mac sleeps, and nobody checks on a weekend
@@ -354,9 +354,10 @@ def items():
 
 
 def change(edit):
-    """The only way to write the list: a run and the Supervisor may both be at it."""
+    """The only way to write the list: a run and the Supervisor may both be at it. A list that somebody else began stays theirs."""
     with alone("pending.lock"):
-        W.save(LIST, {"updated": time.time(), "items": edit(items())})
+        was = W.load(LIST, {})
+        W.save(LIST, {**(was or OURS), "updated": time.time(), "items": edit(was.get("items", []))})
 
 
 def done(ids):

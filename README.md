@@ -296,8 +296,7 @@ today and in 7 days. Or ask for it.
 - A run has 8 tools of the two connectors, all of them reading, and nothing else: no files, no commands, no other server.
 - It runs only while the Supervisor does. The first run looks back a day, one after a break up to 7 days. When it fails, the
   next one starts from the same time again, and the Supervisor tells you once.
-- What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`. Uninstalling removes it; your
-  settings stay.
+- What it keeps (who wrote, one sentence, the link) is in `~/.local/state/claude-supervisor/`. Uninstalling removes it.
 
 Replies: you say what to answer, the Supervisor shows the draft word for word with its recipient, and when you say "send",
 Claude Code itself asks with the text and the address in front of you. It asks every time, also in auto mode and after

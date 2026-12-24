@@ -41,10 +41,14 @@ from office.tmux import TMUX, tmux_panes  # noqa: E402
 
 
 def load(name):
-    """A script of supervisor/bin as a module."""
+    """A script of supervisor/bin as a module, with its files where the office looks for them."""
     loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(HERE, "supervisor", "bin", name))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(mod)
+    usual, state = mod.STATE, os.environ.get("AGENT_OFFICE_STATE")
+    for k, v in list(vars(mod).items()):
+        if state and isinstance(v, str) and v.startswith(usual):
+            setattr(mod, k, state + v[len(usual):])
     return mod
 
 
@@ -72,6 +76,7 @@ WHERE, PANES = {}, {}                   # pid -> where it runs, and its place in
 WINDOWS = ("five_hour", "seven_day")    # of the plan
 AUTO = 400_000                          # where Claude Code compacts by itself, on a model with a window of a million
 FULL = {}                               # transcript -> (its state, how full the context is)
+OURS = {"by": "Supervisor"}             # in a file that others may write too: this one is ours, install.sh --uninstall removes it
 
 
 # ---------------------------------------------------------------- odd files: left out, and the rest goes on
@@ -310,14 +315,14 @@ W.context_pct = calm(context_pct, (None, 0))
 
 def plan(**said):
     """Keeps what Claude Code says about the plan, {window: (used %, when it starts again)}. A window that is over says
-    nothing any more: it leaves the file, before somebody is warned of it."""
+    nothing any more: it leaves the file, before somebody is warned of it. OURS: claude-hud does not write it."""
     with alone("usage.lock"):
         was = W.load(W.USAGE, {})
-        now = {**was, **{w: {"used_percentage": pct, "resets_at": utc(at)} for w, (pct, at) in said.items()}}
-        now = {k: v for k, v in now.items() if k not in WINDOWS or W.parse_ts((v or {}).get("resets_at")) > time.time()}
+        now = {**(was or OURS), **{w: {"used_percentage": pct, "resets_at": utc(at)} for w, (pct, at) in said.items()}}
+        now = {k: v for k, v in now.items() if k not in WINDOWS or isinstance(v, dict) and W.parse_ts(v.get("resets_at")) > time.time()}
         if said:
             now["updated_at"] = utc(time.time())
-        if now != was:
+        if now != (was or OURS):
             W.save(W.USAGE, now)
 
 
