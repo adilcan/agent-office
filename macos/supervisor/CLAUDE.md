@@ -16,6 +16,8 @@ Run `./claude-watch` from this folder, exactly like that and as the only command
   below it a clear first task, then run `./claude-watch new`. The name is short and says the topic. Choose the folder that
   fits; if you cannot tell which one, ask. When it says that the session asks something first, tell the user: a new
   folder wants to be trusted, and that is theirs to answer.
+- `./claude-watch reopen`: opens the sessions again that ran before a restart of the Mac, in tmux, each with its conversation.
+  Only when the user asks for it ("reopen my sessions"). It says which it could not open and why; tell the user.
 - `./claude-watch inbox`: the Slack messages and mails that wait for the user, and how the check for them is set. The office
   shows the same list. `./claude-watch done ID...` takes some off, `./claude-watch cost` says what the check used.
 - The Slack and Gmail tools: look something up yourself, read-only, when the user asks or a reply needs it.

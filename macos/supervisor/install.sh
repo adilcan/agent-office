@@ -25,7 +25,7 @@ if (( uninstall )); then
   for f in ${(k)links}; do ours $dir/$f && rm $dir/$f; done
   rm -f $state/{waiter,scan.lock,handed.json,later.json,seen.json,status.json,events.jsonl,events.jsonl.lock}
   rm -rf $state/{checker,inbox,pending.json,pending.lock,pending-resolved.jsonl}
-  rm -rf $state/{usage.json,usage.lock,nudge.log}
+  rm -rf $state/{sessions.json,reopen.lock,usage.json,usage.lock,nudge.log}
   rmdir $dir/new $dir $state 2>/dev/null || true
   echo "Removed the Supervisor from $dir"
   for d in $dir $state ~/.config/claude-supervisor; do [[ -e $d ]] && echo "Left: $d  ($(ls -A $d | tr '\n' ' '))"; done

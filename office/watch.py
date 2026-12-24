@@ -8,12 +8,14 @@ one once. Replaced is only what it has from Linux: how it finds the sessions, an
   claude-watch inbox         the Slack messages and mails that wait for the user, and how the check for them is set
   claude-watch done ID...    takes them off that list
   claude-watch cost          what the check used, today and in 7 days
+  claude-watch reopen        opens the sessions again that ran before a restart of the Mac or of tmux
   claude-watch wait, guard, statusline   Claude Code calls them for the Supervisor's session, nothing to call by hand
   claude-watch human, events, scan   as on Linux
 
 The office takes from here what it needs to find the sessions of a Mac."""
 import contextlib
 import fcntl
+import functools
 import glob
 import importlib.machinery
 import importlib.util
@@ -59,7 +61,7 @@ LATER = os.path.join(W.STATE, "later.json")
 HANDED = os.path.join(W.STATE, "handed.json")           # the events of the last wake, until they have arrived
 KEYS = re.compile(r"tmux|osascript|TIOCSTI|claude\s+-|\.claude/settings")     # ways to answer for the user in another session
 UNSEEN = ("draftId", "draft_id", "htmlBody", "replyAll", "includeSignature", "attachments", "file_ids")     # see guard()
-WHERE = {}                              # pid -> where it runs, from the last look
+WHERE, PANES = {}, {}                   # pid -> where it runs, and its place in tmux, from the last look
 WINDOWS = ("five_hour", "seven_day")    # of the plan
 AUTO = 400_000                          # where Claude Code compacts by itself, on a model with a window of a million
 FULL = {}                               # transcript -> (its state, how full the context is)
@@ -71,14 +73,21 @@ def sessions():
     rows = []
     for p in glob.glob(os.path.join(W.HOME, ".claude", "sessions", "*.json")):
         r = W.load(p, None)
-        if not r or r.get("kind") != "interactive":
-            continue
+        if not r or r.get("kind") != "interactive" or (r.get("startedAt") or 1e15) / 1000 < booted()[1]:
+            continue                    # from before a restart: its pid is another program's by now
         try:
             os.kill(int(r["pid"]), 0)
         except (OSError, KeyError, ValueError):
             continue
         rows.append(r)
     return rows
+
+
+@functools.lru_cache(None)
+def booted():
+    """This run of the Mac: its id, and since when (that moves when the clock is set)."""
+    out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid", "kern.boottime"], capture_output=True, text=True, timeout=10).stdout
+    return out.split()[0], int(re.search(r"sec = (\d+)", out)[1])
 
 
 def agents():
@@ -89,13 +98,14 @@ def agents():
         procs[int(pid)] = int(parent), "/dev/" + tty.strip()
     ours, found = {r["pid"] for r in regs}, []
     WHERE.clear()
+    PANES.clear()
     for r in regs:
         parent, tty = procs.get(r["pid"], (0, ""))
         while parent > 1 and parent not in ours:
             parent = procs.get(parent, (0, ""))[0]
         if parent > 1:                  # started by another session, not by the user
             continue
-        pane = panes.get(tty, (None,))[0]
+        pane = PANES[r["pid"]] = panes.get(tty, (None,))[0]
         WHERE[r["pid"]] = "tmux" if pane else "Claude app" if r.get("entrypoint") == "claude-desktop" else "terminal"
         r["name"] = r.get("name") or r["sessionId"][:8]
         if r.get("status") == "shell":  # its turn is over, a command of it runs on
@@ -282,6 +292,7 @@ def alone(name):
 
 
 def scan():
+    from office import reopen
     with alone("scan.lock"):
         # Claude Code knows since when a session waits. Seen from here only, a second prompt right after the
         # first would be the same one, and those from before the start would be new.
@@ -292,6 +303,7 @@ def scan():
         W.save(W.SEEN, seen)
         plan()
         W.scan()
+        reopen.record(PANES)
         due = W.load(LATER, 0)
         if due and due <= time.time():
             event("held", f"held:{due}")
@@ -321,6 +333,7 @@ def pushes():
 
 
 def status():
+    from office import reopen
     scan()
     since = W.load(W.SEEN, {}).get("first_wait", {})
     print(pushes())
@@ -342,6 +355,9 @@ def status():
     items = len(W.load(W.PENDING, {}).get("items", []))
     if items:
         print(f"Slack and mail: {items} wait for the user, see ./claude-watch inbox")
+    gone = [e["name"] for e in reopen.lost()]
+    if gone:
+        print(f"Ran before the last restart, not now: {', '.join(gone)}. ./claude-watch reopen opens them, when the user wants it")
 
 
 # ---------------------------------------------------------------- waking the Supervisor
@@ -487,7 +503,7 @@ def start(path):
         return "not started, there is no task below the folder"
     if any((r.get("name") or "").lower() == name.lower() for r in sessions()):
         return "not started, a session of that name runs already"
-    tmux = re.sub(r"[^\w-]+", "-", name)
+    tmux = tmux_name(name)
     r = subprocess.run([TMUX, "-u", "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", tmux,
                         "-c", folder.replace("#", "##") + "/", sys.executable, "-I", os.path.realpath(__file__), "run", path],
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
@@ -504,6 +520,10 @@ def start(path):
         time.sleep(0.5)
     return (f"opened in {folder}, but it asks something before it starts, in a new folder whether to trust it. "
             f"That is the user's to answer, in the tmux session {tmux}")
+
+
+def tmux_name(name):
+    return re.sub(r"[^\w-]+", "-", name)
 
 
 def claude_path():
@@ -526,6 +546,9 @@ def main():
         ours[cmd]()
     elif cmd == "run":
         run(sys.argv[2])
+    elif cmd == "reopen":
+        from office import reopen
+        reopen.reopen()
     elif cmd in ("inbox", "done", "cost", "check"):
         from office import inbox
         {"inbox": inbox.show, "done": lambda: inbox.done(sys.argv[2:]), "cost": inbox.cost, "check": lambda: inbox.check(int(sys.argv[2]))}[cmd]()
