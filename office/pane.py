@@ -122,9 +122,10 @@ def image(keys):
 # ---------------------------------------------------------------- the pane
 
 class Pane:
-    INFO = ("window_id", "window_width", "window_height", "window-size", "pane_width", "pane_height", "pane_dead",
-            "pane_in_mode", "history_size", "alternate_on", "cursor_x", "cursor_y", "cursor_flag", "cursor_shape", "cursor_blinking", "mouse_any_flag", "mouse_button_flag",
-            "mouse_all_flag", "mouse_sgr_flag", "extended-keys", "pane_key_mode", "variation-selector-always-wide")
+    INFO = ("window_id", "window_width", "window_height", "pane_width", "pane_height", "pane_dead", "pane_in_mode",
+            "history_size", "alternate_on", "cursor_x", "cursor_y", "cursor_flag", "cursor_shape", "cursor_blinking",
+            "mouse_any_flag", "mouse_button_flag", "mouse_all_flag", "mouse_sgr_flag", "extended-keys", "pane_key_mode",
+            "variation-selector-always-wide")
 
     def __init__(self, at):
         self.at = at
@@ -141,6 +142,7 @@ class Pane:
         self.buf, self.out = b"", bytearray()
         self.block, self.tag, self.screen_next = None, b"", False       # the answer that is coming in
         self.info, self.rows, self.seen = {}, [], {}
+        self.own = ""                                                   # the window-size of its window, if it has its own
         self.stale, self.asked, self.waiting = True, 0.0, False         # changed since we asked for the screen; when; no answer yet
         self.every = 0.03                                               # so often at most, in seconds
         self.fresh, self.gone, self.why = False, "", ""                 # for tui.py: a new screen; why it is over
@@ -211,6 +213,8 @@ class Pane:
         elif screen:
             self.waiting, self.fresh = False, True
             self.draw(block)
+        elif text.startswith("window-size"):                # with a * after it when that is the one of all windows
+            self.own = text.partition("window-size ")[2]
         elif text.startswith("@pane "):
             self.screen_next = True
             *values, office = text[6:].split("|")
@@ -232,7 +236,8 @@ class Pane:
     def ask(self):
         self.stale, self.waiting, self.asked = False, True, time.monotonic()
         part = f" -S -{self.back} -E {self.info['pane_height'] - 1 - self.back}" if self.back else ""
-        self.tell(f"display-message -p -t {self.id} '{self.query}'\ncapture-pane -p -e -N -t {self.id}{part}")
+        self.tell(f"show-options -wA -t {self.id} window-size\n"
+                  f"display-message -p -t {self.id} '{self.query}'\ncapture-pane -p -e -N -t {self.id}{part}")
 
     def draw(self, block):
         """Lines that were there before, anywhere, are not read again."""
@@ -279,11 +284,12 @@ class Pane:
         if not size or not i or i["office"] or size in (self.sent, (i["window_width"], i["window_height"])):
             return
         if not self.after:
-            if i["window-size"] == "manual":
+            if self.own == "manual":
                 return
             self.window = i["window_id"]
             undo = [tmux.TMUX, "-S", self.at[0], "resize-window", "-t", self.window, "-x", str(i["window_width"]),
-                    "-y", str(i["window_height"]), ";", "set-option", "-wu", "-t", self.window, "window-size"]
+                    "-y", str(i["window_height"]), ";", "set-option", "-w" if self.own else "-wu", "-t",
+                    self.window, "window-size", self.own]
             # it waits until we close its input, or end in any way, also killed
             self.after = subprocess.Popen(["/bin/sh", "-c", 'read x; exec "$@"', "sh", *undo], stdin=subprocess.PIPE,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
