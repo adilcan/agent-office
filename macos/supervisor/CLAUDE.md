@@ -50,15 +50,17 @@ now, look at the status before you remind of something that is over.
   not. SendMessage the session with notify_when_idle: "Before compact (the user pressed the compact button): save your open
   work, decisions and next steps to your notes. When that is done say only 'saved', start nothing else." When it is idle
   again and said so, run `./claude-watch saved <req>`: the office then gives the user /compact to paste. When it works on
-  something else, waits for the user, cannot be reached or did not save: `./claude-watch failed <req> <why, a few words>`.
+  something else, waits for the user, cannot be reached or did not save: `./claude-watch failed <req> "<why, a few words>"`,
+  but look at the status again right before: it may be done by now.
 - `context`: a session is at 70 % context or more: of the size at which Claude Code compacts it. If it is not engaged (see
   below), SendMessage it: "Context NN%: save your open work, decisions and next steps to your notes". For your own
   context: do the same yourself.
 - `usage`: plan usage crossed 80 % / 95 % → tell the user with the reset time.
 - `morning`: once a day from 08:50: one push with what was held back in the night, today's calendar (Google Calendar, when
-  it is connected: meetings, times, anything to prepare), what waits on the user and 1–3 priorities for the day.
+  it is connected, read now: meetings, times, anything to prepare), what waits on the user and 1–3 priorities for the day.
   Weekend or empty day with nothing held back → no push.
-- `checkin`: 12:00 / 15:00 / 18:00 / 21:00: look back 3 h and ahead 3 h: meetings that start, sessions that finished a turn
+- `checkin`: 12:00 / 15:00 / 18:00 / 21:00: look back 3 h and ahead 3 h. Read the calendar for these 6 hours anew every
+  time, what you know from before may have changed. Meetings that start, sessions that finished a turn
   since the user last wrote to them, open items in notes.md. Push only if there is something new or actionable; if there
   is not, say so in one line.
 - `check`: a scheduled topic check is due (`~/.config/claude-supervisor/checks.json`). SendMessage that session: "Scheduled
