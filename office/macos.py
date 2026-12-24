@@ -84,6 +84,9 @@ class Remote(threading.Thread):
             return
         rows = [dict(dataclasses.asdict(s), host=LABEL, url=s.web, human_ts=s.human, cpu=round(s.cpu), cpu_hist=[],
                      rss=s.rss >> 24 << 24) for s in self.local.rows]
+        for r in rows:
+            if not r["name"].startswith(f"{LABEL} · "):      # our Supervisor is not the coordinator there
+                r["name"] = f"{LABEL} · {r['name']}"
         if rows != self.sent or time.time() - self.sent_at > 20:
             self.proc.stdin.write(json.dumps({"updated": time.time(), "sessions": rows}) + "\n")
             self.proc.stdin.flush()
@@ -236,7 +239,8 @@ class Local(threading.Thread):
             elif status == "idle":
                 since = max(human, end) or changed
             cpu, rss = self._use.get(r["pid"], (0.0, 0))
-            s = model.Session(name=f"{LABEL} · " + (r.get("name") or r["sessionId"][:8]), pid=r["pid"],
+            name = r.get("name") or r["sessionId"][:8]
+            s = model.Session(name=name if name.upper() == model.COORDINATOR else f"{LABEL} · {name}", pid=r["pid"],
                               sid=r["sessionId"], state=state, why=why, since=since,
                               context=int(self.watch.context_pct(path)[0] or 0), cwd=r.get("cwd", ""),
                               turn_end=end, cpu=cpu, rss=rss, cpu_hist=tuple(self._hist.get(r["pid"], ())), **act)
@@ -330,7 +334,7 @@ end run
 """
 
 
-COMPACT = f"Compact works in the office on {HOST} only." if HOST else "Compact needs the coordinator (supervisor/)."
+COMPACT = f"Compact works in the office on {HOST} only." if HOST else "Compact works in the office on Linux only."
 
 
 class NoCompact:
