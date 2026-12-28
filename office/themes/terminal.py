@@ -309,6 +309,16 @@ class Layout:
         return (math.floor((self.oy + (row + 0.5) * CH) * self.g) + 0.5) / self.g
 
 
+def bits(parts, cols, rows, place=lambda r: r):
+    """Rectangles of cells as a number for each row, bit i for column i. place: where a row is shown, if it is."""
+    out = [0] * rows
+    for c, r, w, h in parts:
+        for i in map(place, range(r, r + h)):
+            if i is not None and 0 <= i < rows:
+                out[i] |= ((1 << w) - 1) << c
+    return [v & ((1 << cols) - 1) for v in out]
+
+
 def _split(total, n):
     """n widths that add up to total, the first ones one cell wider if it does not divide."""
     return [total // n + (i < total % n) for i in range(n)]
@@ -504,6 +514,36 @@ class Terminal:
         split = L.rest_box[0] if L.rest_box else sum(L.deck) if L.deck else L.empty_row
         return ([(k.s, (L.x(k.c), L.y(k.r), k.w * CW, k.h * CH)) for k in L.blocks],
                 [(e.s, (L.x(e.c), L.y(e.r), e.w * CW, 2 * CH)) for e in L.rest], L.y(split))
+
+    @staticmethod
+    def live(L):
+        """The parts the dynamic layer draws in, whatever it draws there: (column, row, width, height) in cells."""
+        return ([part for part in (L.graph, L.bot) if part] + [(k.c, k.r, L.swc, k.h) for k in L.blocks]
+                + [(*k.spin, 1, 1) for k in L.blocks if k.spin] + [(e.c, e.r, L.indent, 2) for e in L.rest])
+
+    @staticmethod
+    def borders(L):
+        """The borders of the frames without what is written into them, in cells like live()."""
+        for r, h in ((part[0], part[1]) for part in (L.inbox, L.deck, L.rest_box) if part):
+            yield 0, r, 1, h
+            yield L.cols - 1, r, 1, h
+            yield 0, r + h - 1, L.cols, 1
+            if L.cols > 40:
+                yield 14, r, L.cols - 26, 1
+
+    def water(self, surf, L):
+        """What the koi need to know (office/koi.py): columns, rows, for each row the cells with something in them
+        as bits, and those with a border only. surf is the static layer: scaled down to a pixel a cell, an empty one stays black."""
+        small = cairo.ImageSurface(cairo.FORMAT_RGB24, L.cols, L.rows)
+        cr = cairo.Context(small)
+        cr.scale(1 / L.cw, 0.5 / L.cw)
+        cr.set_source_surface(surf, -L.ox * L.g, -L.oy * L.g)
+        cr.get_source().set_filter(cairo.FILTER_BEST)
+        cr.paint()
+        small.flush()
+        px, n = memoryview(small.get_data()).cast("I"), small.get_stride() // 4
+        rows = [sum(1 << c for c in range(L.cols) if px[r * n + c] & 0xffffff) for r in range(L.rows)]
+        return L.cols, L.rows, [a | b for a, b in zip(rows, bits(self.live(L), L.cols, L.rows))], bits(self.borders(L), L.cols, L.rows)
 
     @staticmethod
     def _pin(cr, L, s, col, row, hits):

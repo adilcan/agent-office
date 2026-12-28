@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from . import pins, render
+from . import koi, pins, render
 from .model import REQUESTS
 
 DEMO = "--demo" in sys.argv[1:] or bool(os.environ.get("AGENT_OFFICE_DEMO"))   # made-up office, reads nothing
@@ -151,6 +151,8 @@ class Desk:
         self.reader = reader
         self.private = bool(self.conf.get("private", False))
         render.set_cast(self.conf.get("cast"))
+        self.koi = bool(self.conf.get("koi", True))
+        self.pond, self.swam = koi.Pond(), 0.0      # when they last moved
         self.compact = Compact()
         self.pins = pins.clean(self.conf.get("pins"))
         self.off = self.read()
@@ -252,6 +254,19 @@ class Desk:
             self.conf["cast"] = render.CAST
             save_conf(self.conf)
         self.redraw()
+
+    def set_koi(self, on):
+        """The koi behind the Terminal look (office/koi.py)."""
+        self.koi = on
+        self.conf["koi"] = on
+        save_conf(self.conf)
+        self.redraw()
+
+    def swim(self):
+        """The koi move on by the time that has passed."""
+        now = time.monotonic()
+        self.pond.step(now - self.swam)
+        self.swam = now
 
     # ------------------------------------------------------------ the pointer
     def set_hover(self, sid):

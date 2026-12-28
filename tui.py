@@ -44,7 +44,7 @@ if sys.platform == "darwin":
     from office import macos  # noqa: E402  first: it moves XDG_RUNTIME_DIR
 else:
     macos = None
-from office import cells, demo, kit, model, pane, pins, render, tmux  # noqa: E402
+from office import cells, demo, kit, koi, model, pane, pins, render, tmux  # noqa: E402
 from office.desk import APP, DEMO, FRAME_MS, HOLDS, POLL_MS, WEB, Desk, bot_desktop, claude_link  # noqa: E402
 from office.themes import terminal  # noqa: E402
 from office.themes.terminal import AMBER, BRIGHT, CH, CW, DIM, FG  # noqa: E402
@@ -53,6 +53,9 @@ BLOCKS = {"ghostty": (1, 2), "kitty": (0, 40), "foot": (1, 20), "VTE": (7800, 0)
 
 
 QUICK_S = 0.03                  # from a change to the next frame
+SSH = bool(os.environ.get("SSH_CONNECTION"))
+BANDS = [cells._blend(cells.NIGHT, (255,) * 3, a) for a in (0.06, 0.16)]     # behind what the pointer is on, and the keys
+BANDS.append(cells._blend(BANDS[0], (255,) * 3, 0.16))
 UNKNOWN = "tmux does not tell whether you are at this machine"
 TIP_S, GONE_S = 0.6, 15         # the pointer rests this long: a tooltip, for so long; it may have left the terminal
 OFFICE_MIN, PANE_MIN = 44, 80   # columns of the office beside a session, and of that; for less there are tabs
@@ -70,6 +73,7 @@ p               pin it where it is, or unpin it
 m               its menu
 o               the office's menu
 t               the other characters
+k               the koi: there or not
 h, Ctrl+H       private mode: hide the texts
 U               unpin all sessions
 Ctrl+]          the keys to the open session, and back
@@ -398,6 +402,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         if not macos and not DEMO:                          # on a Mac its reader does that
             self.panes = tmux.tmux_panes()
             threading.Thread(target=self.watch, daemon=True).start()
+        self.base = None                                    # the last frame without the koi and what lies on top
         self.start(demo.Reader() if DEMO else macos.Reader(report=False) if macos else model.Reader())
 
     # ------------------------------------------------------------ data
@@ -490,10 +495,41 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             note = "  ".join([f"↑ {up} more above"] * bool(up) + [f"↓ {down} more below"] * bool(down)
                              + ["(wheel, PgUp, PgDn)  ? keys"])
             view.text(0, self.room * CH, terminal.fit(" " + note, cols), AMBER)
+        self.base = view, toast, hit
+        if self.koi:
+            self.pond.water(cols, self.room, *self.taken(view))
+        self.show_koi()
+        self.dirty = False
+
+    # ------------------------------------------------------------ the koi
+    def swims(self):
+        """Whether they get frames of their own; a slow line has them move with the office's."""
+        return self.koi and self.base and not SSH and not (self.pane and self.typing and not self.beside)
+
+    def show_koi(self):
+        """The last frame of the office, the koi in its empty cells, and what lies on top of both."""
+        base, toast, hit = self.base
+        view = base.copy()
+        if self.koi:
+            self.swim()
+            major = self.major()
+            for r, c, ch, col in (cell for one in self.pond.cells() for cell in one):
+                if not (major and r < self.L.head):         # the banner is over the title
+                    view.cells[r][c] = ch, col, base.cells[r][c][2], False
         self.over(view, toast, hit)
         self.view = view.cells
         self.compose()
-        self.dirty = False
+
+    def taken(self, view):
+        """The cells with something in them, a number for each row, also those that a sprite may move into; and those
+        with a border."""
+        rows = [sum(1 << c for c, (ch, _, back, _) in enumerate(row) if ch != " " or back != cells.NIGHT and back not in BANDS)
+                for row in view.cells[:self.room]]
+
+        def place(r):
+            return r if r < self.head else r - self.scroll if r - self.scroll >= self.head else None
+        live, lines = (terminal.bits(parts, view.cols, self.room, place) for parts in (self.theme.live(self.L), self.theme.borders(self.L)))
+        return [a | b for a, b in zip(rows, live)], lines
 
     def place(self, cols, rows):
         """Who gets which part of the terminal; returns the office's columns and rows."""
@@ -711,7 +747,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                 return "● " if on else "  "
             entries = [(mark(name == render.CAST) + label, lambda name=name: self.set_cast(name))
                        for name, label in render.CASTS.items()]
-            entries += [(mark(self.private) + "Private mode", lambda: self.set_private(not self.private)),
+            entries += [(mark(self.koi) + "Koi", lambda: self.set_koi(not self.koi)),
+                        (mark(self.private) + "Private mode", lambda: self.set_private(not self.private)),
                         ("  Unpin all sessions", self.unpin_all), ("  Keys", self.show_help),
                         ("  Quit Agent Office", self.leave)]
         self.menu = Menu(col, row, entries)
@@ -822,6 +859,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             names = list(render.CASTS)
             self.set_cast(names[(names.index(render.CAST) + 1) % len(names)])
             self.say(f"Characters: {render.CASTS[render.CAST]}")
+        elif key == "k":
+            self.set_koi(not self.koi)
         elif key == "U":
             self.unpin_all()
         elif key == "o":
@@ -1068,6 +1107,10 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                 drawn = now
                 self.frame()
                 due = now + FRAME_MS / 1000
+            if self.swims():                                # between two frames of the office
+                if now >= self.swam + koi.SWIM_S:
+                    self.show_koi()
+                due = min(due, self.swam + koi.SWIM_S)
             if self.input.buf and not self.input.pasting:   # the Esc key, or the start of another one
                 due = min(due, came + self.input.patience(self.typing))
             p = self.pane

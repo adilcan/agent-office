@@ -28,13 +28,14 @@ import gi
 os.environ.setdefault("GSK_RENDERER", "cairo")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
+gi.require_version("Graphene", "1.0")
 import cairo  # noqa: E402
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Graphene, Gtk  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from office import render, themes  # noqa: E402
-from office import demo  # noqa: E402
+from office import demo, koi  # noqa: E402
 from office.desk import DEMO, FRAME_MS, HOLDS, POLL_MS, Desk, bot_desktop, claude_link, save_conf  # noqa: E402
 from office.model import Reader  # noqa: E402
 
@@ -64,6 +65,37 @@ def desktop_app(name):
         return Gio.DesktopAppInfo.new(name)
 
 
+class Water(Gtk.Widget):
+    """The koi: a layer over the office that has something only in its empty cells. They get frames of their own,
+    and only the little rectangle that each is in is drawn again; the office below stays as it is meanwhile."""
+    __gtype_name__ = "AgentOfficeWater"
+
+    def __init__(self, win):
+        super().__init__(can_target=False, can_focus=False)
+        self.win, self.timer = win, 0
+
+    def start(self):
+        if not self.timer:
+            self.win.swam = time.monotonic()
+            self.timer = GLib.timeout_add(int(koi.SWIM_S * 1000), self.tick)
+
+    def tick(self):
+        if not self.win.swims():
+            self.timer = 0
+            self.queue_draw()                           # without them
+            return False
+        self.win.swim()
+        self.queue_draw()
+        return True
+
+    def do_snapshot(self, snap):
+        for cells, (x, y, cw) in self.win.school():
+            rows, cols = [c[0] for c in cells], [c[1] for c in cells]
+            box = Graphene.Rect().init(x + min(cols) * cw, y + min(rows) * 2 * cw, (max(cols) - min(cols) + 1) * cw,
+                                       (max(rows) - min(rows) + 1) * 2 * cw)
+            koi.paint(snap.append_cairo(box), cells, x, y, cw)
+
+
 class OfficeWindow(Desk, Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Agent Office")
@@ -83,6 +115,7 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             looks.append(th.LABEL, f"win.theme::{name}")
         for name, label in render.CASTS.items():
             casts.append(label, f"win.cast::{name}")
+        casts.append("Koi", "win.koi")
         places = Gio.Menu()
         places.append("Unpin all sessions", "win.unpin-all")
         for name, kind, call in (("unpin-all", None, lambda v: self.unpin_all()),
@@ -105,6 +138,9 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
                                                          GLib.Variant("s", render.CAST))
         self.cast_action.connect("activate", lambda a, v: self.set_cast(v.get_string()))
         self.add_action(self.cast_action)
+        self.koi_action = Gio.SimpleAction.new_stateful("koi", None, GLib.Variant("b", self.koi))
+        self.koi_action.connect("activate", lambda *_: self.set_koi(not self.koi))
+        self.add_action(self.koi_action)
         hb.pack_end(Gtk.MenuButton(icon_name="preferences-desktop-appearance-symbolic", menu_model=menu, has_frame=False,
                                    tooltip_text="Look and characters of the office (Ctrl+T: next look) · Quit"))
         self.set_titlebar(hb)
@@ -131,7 +167,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.on_key)
         self.add_controller(keys)
-        self.set_child(self.area)
+        self.water, self.wet, self.box = Water(self), None, None       # wet: the static layer that the koi know
+        over = Gtk.Overlay(child=self.area)
+        over.add_overlay(self.water)
+        self.set_child(over)
         self.connect("close-request", self.on_close)
         self._size_save = 0
         self.connect("notify::default-width", self.on_resized)
@@ -150,10 +189,13 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         self.tick()
         if self.get_mapped() and not self.is_suspended():
             self.area.queue_draw()
+            if self.swims():
+                self.water.start()
         return True
 
     def on_draw(self, area, cr, w, h):
         self.paint(cr, w, h, self.get_scale_factor())
+        self.box = None
         if self.drag and self.L:
             self.draw_drag(cr, w, h)
 
@@ -197,6 +239,39 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             self.L, self.cache, self.cache_key, self.drawn = L, surf, key, self.off
         self.renew_hits()
 
+    # ------------------------------------------------------------ the koi
+    def swims(self):
+        return self.koi and hasattr(self.theme, "water") and self.get_mapped() and not self.is_suspended()
+
+    def school(self):
+        """[(cells of a koi, (x, y, width of a cell))] in the window's pixels; those that are out of sight left out."""
+        L = self.L
+        if not (self.koi and self.cache and hasattr(self.theme, "water") and hasattr(L, "cw")):
+            return []
+        try:
+            if self.wet is not self.cache:
+                self.pond.water(*self.theme.water(self.cache, L))
+                self.wet = self.cache
+            x, y, cw, major = round(L.ox * L.g), round(L.oy * L.g), L.cw, self.major()
+
+            def free(r, c):
+                if major and r < L.head:                # the banner is over the title
+                    return False
+                if not self.box:
+                    return True
+                bx, by, bw, bh = self.box               # the name of what is dragged
+                return not (bx - cw < x + c * cw < bx + bw and by - 2 * cw < y + r * 2 * cw < by + bh)
+            return [(cells, (x, y, cw)) for cells in self.pond.cells(free) if cells]
+        except Exception:                               # the office does not depend on its fish
+            traceback.print_exc()
+            sys.stderr.flush()
+            self.koi = False
+            return []
+
+    def set_koi(self, on):
+        super().set_koi(on)
+        self.koi_action.set_state(GLib.Variant("b", on))
+
     def snapshot(self):
         """SIGUSR1: write the current frame to $XDG_RUNTIME_DIR/agent-office/snapshot.png."""
         w, h = self.area.get_width(), self.area.get_height()
@@ -204,7 +279,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             return True
         print(f"snapshot: {w}x{h} mapped={self.get_mapped()} suspended={self.is_suspended()}", flush=True)
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
-        self.paint(cairo.Context(surf), w, h, self.get_scale_factor())    # fresh even while hidden
+        cr = cairo.Context(surf)
+        self.paint(cr, w, h, self.get_scale_factor())                    # fresh even while hidden
+        for cells, place in self.school():
+            koi.paint(cr, cells, *place)
         d = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "agent-office")
         os.makedirs(d, exist_ok=True)
         surf.write_to_png(os.path.join(d, "snapshot.png"))
@@ -282,6 +360,7 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         label = self.drag_label(s, at, slot)
         tw, th = render.measure(cr, label, 10, True)
         bx, by = max(4, min(x + 14, w - tw - 24)), max(4, min(y + 16, h - th - 16))
+        self.box = bx, by, tw + 20, th + 12
         render.rrect(cr, bx, by, tw + 20, th + 12, 5)
         cr.set_source_rgba(*render.rgb("#101010", 0.95))
         cr.fill_preserve()

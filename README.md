@@ -31,6 +31,8 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
   sessions without a pin fill the other places, most urgent first.
 - Two looks (`Terminal`, `Orbital Lab`) and two casts (`Claudes`, `Critters`), switched live
   from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
+- Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text, and
+  dive out of sight where it gets crowded. "Koi" in the palette menu (`k` in a terminal) sends them away.
 - The X button only minimizes; quit from the palette menu.
 - Your personal bot, a cloud on a throne, opens the ChatGPT desktop app (or another) when clicked and says "WE MAJOR"
   every five minutes. It is a mascot; it has no other job. Name it with `AGENT_OFFICE_BOT`
@@ -49,12 +51,13 @@ python3 app.py --demo                      # a made-up office, reads nothing
 python3 tui.py --demo                      # the same in a terminal, needs only Python
 python3 mock.py out.png --demo             # the same office rendered to a PNG
 python3 mock.py out.png --demo --theme orbital --cast critters
+python3 mock.py out.png --demo --koi 20    # with the koi, after they swam for 20 seconds
 ```
 
 ## How it works
 
 `app.py` is the window, `office/model.py` the data layer, `office/render.py` the shared
-drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `focus.py` the tab switcher, `mac.py` the macOS version.
+drawing, `office/pins.py` the order of the sessions, `office/themes/` the looks, `office/koi.py` the koi, `focus.py` the tab switcher, `mac.py` the macOS version.
 `tui.py` draws the Terminal look in a terminal, with `office/cells.py` in place of cairo, and an open tmux session
 beside it, with `office/pane.py`.
 `office/desk.py`, `office/macos.py` and `office/tmux.py` hold what the windows and `tui.py` share. `office/watch.py`
@@ -129,7 +132,7 @@ git clone https://github.com/adilcan/agent-office ~/agent-office
 systemd-run --user --unit=agent-office --collect -p MemoryMax=300M python3 ~/agent-office/app.py
 ```
 
-- Settings (look, cast, window size): `~/.config/agent-office/settings.json`.
+- Settings (look, cast, koi, window size): `~/.config/agent-office/settings.json`.
 - Launcher / autostart: a `.desktop` file named `io.github.adilcan.AgentOffice.desktop` with
   the command above as `Exec=`, in `~/.local/share/applications/` and/or `~/.config/autostart/`.
 - Always on top (GNOME, Wayland): link `extension/` to
@@ -139,7 +142,7 @@ systemd-run --user --unit=agent-office --collect -p MemoryMax=300M python3 ~/age
 - From outside: `gapplication action io.github.adilcan.AgentOffice theme "'orbital'"`, `cast "'critters'"`, `quit`.
 
 Tested on Ubuntu 26.04, GNOME 50 on Wayland, with Ptyxis as the terminal. About 3 % of one core
-while visible, none while hidden, about 100 MB of memory.
+while visible, roughly 10 % with the koi, none while hidden, about 100 MB of memory.
 
 ## macOS
 
@@ -335,7 +338,7 @@ menu beside the sessions has the characters, private mode, "Unpin all sessions" 
 | Enter, Space | open it, show its details |
 | `p`, `-` `+` | pin or unpin it, move it one place |
 | `c`, `m`, `o` | its compact button, its menu, the office's menu |
-| `t`, `h` or Ctrl+H, `U` | other characters, private mode, unpin all |
+| `t`, `k`, `h` or Ctrl+H, `U` | other characters, the koi, private mode, unpin all |
 | Ctrl+] | from the office to the open session, and back |
 | `<` `>`, `x` | move the border of the open session, close it |
 | PgUp, PgDn, Home, End, wheel | scroll, when not all sessions fit |
