@@ -37,7 +37,8 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
   (Lotus, Koi, Fosfor, Amber, Buz, Kizil). By default it wears what the desktop wears, if that is the `lotus-look`
   theme, and changes along with it; on any other desktop that means Classic.
 - With `Dotted Claudes` the sessions, the bot and its mailbox are drawn in dots like the koi, in the colours of the palette.
-- Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text. "Koi" in the palette menu (`k` in a terminal) sends them away.
+- Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text. "Koi" in the palette menu (`k` in a terminal) sends them away,
+  "How many koi" (`K`) sets their number, up to 20 with `AGENT_OFFICE_KOI=20` or `"koi_count": 20` in the settings.
 - The X button only minimizes; quit from the palette menu.
 - Your personal bot, a cloud on a throne, opens the ChatGPT desktop app (or another) when clicked and says "WE MAJOR"
   every five minutes. It is a mascot; it has no other job. Name it with `AGENT_OFFICE_BOT`
@@ -146,10 +147,11 @@ systemd-run --user --unit=agent-office --collect -p MemoryMax=300M python3 ~/age
   `~/.local/share/gnome-shell/extensions/agent-office@adilcan.github.io`, log in again and enable
   it. It was written for GNOME Shell 50. Without it: right-click the window → "Always on Top".
 - `kill -USR1 <pid>` writes `$XDG_RUNTIME_DIR/agent-office/snapshot.png`.
-- From outside: `gapplication action io.github.adilcan.AgentOffice theme "'orbital'"`, `cast "'critters'"`, `colors "'koi'"`, `quit`.
+- From outside: `gapplication action io.github.adilcan.AgentOffice theme "'orbital'"`, `cast "'critters'"`, `colors "'koi'"`,
+  `koi-count "'4'"` (`0`: none, `auto`), `quit`.
 
 Tested on Ubuntu 26.04, GNOME 50 on Wayland, with Ptyxis as the terminal. About 3 % of one core
-while visible, roughly 10 % with the koi, none while hidden, about 130 MB of memory.
+while visible, roughly 10 % with the koi, none while hidden, about 110 MB of memory.
 
 ## macOS
 
@@ -345,7 +347,7 @@ menu beside the sessions has the characters, private mode, "Unpin all sessions" 
 | Enter, Space | open it, show its details |
 | `p`, `-` `+` | pin or unpin it, move it one place |
 | `c`, `m`, `o` | its compact button, its menu, the office's menu |
-| `t`, `k`, `l` | other characters, the koi, the colours |
+| `t`, `k`, `K`, `l` | other characters, the koi, how many, the colours |
 | `h` or Ctrl+H, `U` | private mode, unpin all |
 | Ctrl+] | from the office to the open session, and back |
 | `<` `>`, `x` | move the border of the open session, close it |

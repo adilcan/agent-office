@@ -138,6 +138,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         for name, label in render.CASTS.items():
             casts.append(label, f"win.cast::{name}")
         casts.append("Koi", "win.koi")
+        counts = Gio.Menu()
+        for name, label in koi.COUNTS.items():
+            counts.append(label, f"win.koi-count::{name}")
+        casts.append_submenu("How many koi", counts)
         colors = Gio.Menu()
         for name, label in palettes.CHOICES.items():
             colors.append(label, f"win.colors::{name}")
@@ -171,6 +175,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         self.koi_action = Gio.SimpleAction.new_stateful("koi", None, GLib.Variant("b", self.koi))
         self.koi_action.connect("activate", lambda *_: self.set_koi(not self.koi))
         self.add_action(self.koi_action)
+        self.count_action = Gio.SimpleAction.new_stateful("koi-count", GLib.VariantType.new("s"),
+                                                          GLib.Variant("s", str(self.koi_count or "auto")))
+        self.count_action.connect("activate", lambda a, v: self.set_koi_count(v.get_string()))
+        self.add_action(self.count_action)
         hb.pack_end(Gtk.MenuButton(icon_name="preferences-desktop-appearance-symbolic", menu_model=menu, has_frame=False,
                                    tooltip_text="Look and characters of the office (Ctrl+T: next look) · Quit"))
         self.set_titlebar(hb)
@@ -305,6 +313,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
     def wear(self):
         super().wear()
         self.bar.load_from_string(bar_css(self.palette))
+
+    def set_koi_count(self, name):
+        super().set_koi_count(name)
+        self.count_action.set_state(GLib.Variant("s", str(self.koi_count or "auto")))
 
     def set_koi(self, on):
         super().set_koi(on)
@@ -541,7 +553,8 @@ class App(Gtk.Application):
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         for name, call in (("theme", lambda w, v: w.set_theme(v)),     # gapplication action <id> theme "'name'"
                            ("cast", lambda w, v: w.set_cast(v)),        # ... cast "'critters'"
-                           ("colors", lambda w, v: w.set_colors(v))):   # ... colors "'koi'"
+                           ("colors", lambda w, v: w.set_colors(v)),    # ... colors "'koi'"
+                           ("koi-count", lambda w, v: w.set_koi_count(v))):     # ... koi-count "'4'", "'auto'"
             act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             act.connect("activate", lambda a, v, call=call: self.win and call(self.win, v.get_string()))
             self.add_action(act)

@@ -71,7 +71,7 @@ p               pin it where it is, or unpin it
 m               its menu
 o               the office's menu
 t               the other characters
-k               the koi: there or not
+k, K            the koi: there or not; how many, a menu
 l               the colours, a menu
 h, Ctrl+H       private mode: hide the texts
 U               unpin all sessions
@@ -747,11 +747,18 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             entries = [(mark(name == render.CAST) + label, lambda name=name: self.set_cast(name))
                        for name, label in render.CASTS.items()]
             entries += [(mark(self.koi) + "Koi", lambda: self.set_koi(not self.koi)),
+                        ("  How many koi…", lambda: self.open_counts(col, row)),
                         ("  Colours…", lambda: self.open_colors(col, row)),
                         (mark(self.private) + "Private mode", lambda: self.set_private(not self.private)),
                         ("  Unpin all sessions", self.unpin_all), ("  Keys", self.show_help),
                         ("  Quit Agent Office", self.leave)]
         self.menu = Menu(col, row, entries)
+        self.redraw()
+
+    def open_counts(self, col, row):
+        now = str(self.koi_count or "auto")
+        self.menu = Menu(col, row, [(("● " if name == now else "  ") + label, lambda name=name: self.set_koi_count(name))
+                                    for name, label in koi.COUNTS.items()], list(koi.COUNTS).index(now) if now in koi.COUNTS else 0)
         self.redraw()
 
     def open_colors(self, col, row):
@@ -870,6 +877,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             self.say(f"Characters: {render.CASTS[render.CAST]}")
         elif key == "k":
             self.set_koi(not self.koi)
+        elif key == "K":
+            self.open_counts(2, 1)
         elif key == "l":
             self.open_colors(2, 1)
         elif key == "U":

@@ -16,7 +16,9 @@ REACH = 9                           # how far the water knows its distance to a 
 NEAR = (0.0, 0.5, 0.8)              # brightness by that distance (a row counts as two), 1 further away
 FADE_IN = 1.8                       # seconds from dark
 GLOW = 0.92                         # the brightest a koi gets: the texts stay in front
-CELLS_EACH, MOST = 450, 9           # one koi for so many empty cells
+CELLS_EACH, MOST = 900, 5           # one koi for so many empty cells, unless Pond.many() was told how many
+LIMIT = 20                          # more than that nobody gets
+COUNTS = {"auto": "Automatic", **{str(n): str(n) for n in (1, 2, 3, 4, 6, 8, 12)}}      # what the menus offer
 HIDES = 0.05                        # one of which no more than this part would show dives out of sight
 KINDS = (                           # (body from head to tail, patches): the evening colours, then two real ones
     (((150, 178, 255), (158, 136, 250), (232, 120, 214)), (255, 214, 236)),
@@ -24,6 +26,14 @@ KINDS = (                           # (body from head to tail, patches): the eve
     (((255, 190, 222), (206, 132, 240), (104, 146, 255)), (255, 240, 250)),
     (((255, 206, 120), (250, 170, 92), (240, 132, 96)), (255, 244, 220)),
 )
+
+
+def number(v):
+    """How many koi a setting asks for, 0 .. LIMIT; None: as many as suit the office."""
+    try:
+        return max(0, min(LIMIT, int(v)))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def rgb(c):
@@ -84,6 +94,12 @@ class Pond:
         self.near, self.lines = [[]], []    # [distance][row]: a bit for each cell that is no further from a text
         self.fish, self.kinds, self.night = [], KINDS, (0, 0, 0)
         self.t = 0.0
+        self.count = None                   # None: by the empty cells
+
+    def many(self, n):
+        self.count = n
+        if self.cols:
+            self.stock()
 
     def dye(self, kinds, night=(0, 0, 0)):
         """night: the background, which they fade into."""
@@ -106,14 +122,19 @@ class Pond:
             near.append([(a[r] | a[r] << 1 | a[r] >> 1 | (b[r - 1] if r else 0) | (b[r + 1] if r + 1 < rows else 0)) & full
                          for r in range(rows)])
         self.near = near
-        n = cols * rows - sum(bin(v).count("1") for v in taken)
-        n = min(MOST, max(min(len(self.fish), -(-n // CELLS_EACH)), n // CELLS_EACH, 2))     # none comes and goes at the limit
         if old != (cols, rows):
             sx, sy = cols / (old[0] or cols), rows / (old[1] or rows)
             for f in self.fish:             # they stay where they were in it, as long as they are
                 x, y = f.spine[0]
                 dx, dy, f.goal = x * sx - x, y * sy - y, None
                 f.spine = [(a + dx, b + dy) for a, b in f.spine]
+        self.stock()
+
+    def stock(self):
+        n = self.count
+        if n is None:
+            n = self.cols * self.rows - sum(bin(v).count("1") for v in self.near[0])
+            n = min(MOST, max(min(len(self.fish), -(-n // CELLS_EACH)), n // CELLS_EACH, 2))     # none comes and goes at the limit
         del self.fish[n:]
         while len(self.fish) < n:
             x, y = self.pool()

@@ -280,7 +280,7 @@ def figure(cr, ox, oy, t=0.0):
         got, _spots = _spots, None
     if not got:
         return
-    items = tuple(got.items())
+    items = _known(tuple(got.items()))
     if cairo is None:
         return cr.dots(items, _phase(t, *cr.at[:2]), ox, oy, S)
     k, phase = cr.user_to_device_distance(S, 0)[0], _phase(t, *cr.user_to_device(ox, oy))   # k: screen pixels from dot to dot
@@ -313,7 +313,12 @@ def _phase(t, x, y):
     return int((t * 1.1 - x * 0.0075 - y * 0.008) / math.tau * PHASES) % PHASES
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=1024)
+def _known(items):
+    """The same figure as one object, so that the caches do not keep a copy of it for each light."""
+    return items
+
+
 def lit(items, phase):
     """{(column, row): (r, g, b), None: an eye} of a figure in that light."""
     top = min(j for (_, j), _ in items)

@@ -154,6 +154,10 @@ class Desk:
         render.set_cast(self.conf.get("cast"))
         self.koi = bool(self.conf.get("koi", True))
         self.pond, self.swam = koi.Pond(), 0.0      # when they last moved
+        self.koi_count = koi.number(os.environ.get("AGENT_OFFICE_KOI") or self.conf.get("koi_count"))
+        if self.koi_count == 0:
+            self.koi, self.koi_count = False, None
+        self.pond.many(self.koi_count)
         self.colors = self.conf.get("colors")
         if self.colors not in palettes.CHOICES:
             self.colors = palettes.DESKTOP
@@ -277,6 +281,15 @@ class Desk:
         terminal.dye(p)
         self.pond.dye(koi.kinds(p), koi.rgb(terminal.BG))
         self.cache_key = None
+
+    def set_koi_count(self, name):
+        """A number, 0 for none; anything else: as many as suit the office."""
+        n = koi.number(name)
+        if n != 0:
+            self.koi_count = n
+            self.conf["koi_count"] = n or "auto"
+            self.pond.many(n)
+        self.set_koi(n != 0)                        # saves
 
     def set_koi(self, on):
         """The koi behind the Terminal look (office/koi.py)."""
