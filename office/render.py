@@ -10,6 +10,7 @@ Characters are original pixel sprites defined below (round "bean" critters with 
 per-session colour and accessory) -- no third-party art.
 """
 import colorsys
+import contextlib
 import datetime as dt
 import functools
 import hashlib
@@ -118,7 +119,7 @@ CLAUDE_HATS = [                         # the critters' accessories, in the same
             "AA..........AA", "AA..........AA"]),                           # headphones
     (2, 5, ["KKKKKKKKKK", "KKK....KKK"]),                                   # shades
 ]
-CASTS = {"claude": "Claudes", "critters": "Critters"}       # who plays the sessions; the first is the default
+CASTS = {"claude": "Claudes", "dots": "Dotted Claudes", "critters": "Critters"}     # who plays the sessions; the first is the default
 CAST = "claude"
 GOLD = "#fcd34d"
 # the bot: the ChatGPT companion -- a relaxed little cloud (own drawing)
@@ -222,7 +223,7 @@ def look(name):
 
 
 def set_cast(name):
-    """Choose who plays the sessions: "claude" or "critters" (anything else: the default)."""
+    """Choose who plays the sessions, a name in CASTS (anything else: the default)."""
     global CAST
     CAST = name if name in CASTS else next(iter(CASTS))
     return CAST
@@ -230,7 +231,7 @@ def set_cast(name):
 
 def mug_at():
     """(column, row) of an idle one's mug in the body grid -- for a look that draws its own steam."""
-    return (13, 5) if CAST == "claude" else (13, 7)
+    return (13, 7) if CAST == "critters" else (13, 5)
 
 
 def reach():
@@ -238,7 +239,7 @@ def reach():
     sizes them itself: above (hats over row 0), left (an arm), the right end while it works or
     waves (busy) and with its mug (mug); z: cells a look needs beside a sleeper for its "z" (a
     Claude lies low and leaves the room over itself)."""
-    if CAST == "claude":
+    if CAST != "critters":
         return {"above": 1, "left": 1, "busy": 15, "mug": 17, "z": 0}
     return {"above": 4, "left": 2, "busy": 18, "mug": 19, "z": 1}
 
@@ -258,8 +259,118 @@ def _sprite(rows, pal):
     return surf
 
 
+# "Dotted Claudes": the same drawings as dots with some air between them, like the koi and the lotus of lotus-look,
+# lighter at the top and with a band of light passing over them. TINTS: their colours, from the palette that
+# terminal.dye() was given; None: the ones that the Claudes have.
+TINTS = None
+_spots, _corner = None, (0, 0)  # while such a figure is drawn: {(column, row): its colour, None: an eye}, where it is
+
+
+@contextlib.contextmanager
+def figure(cr, ox, oy, t=0.0):
+    """All that grid() draws meanwhile is one figure with its corner at (ox, oy): dots, if the cast is the dotted one."""
+    global _spots, _corner
+    if CAST != "dots":
+        yield
+        return
+    _spots, _corner = {}, (ox, oy)
+    try:
+        yield
+    finally:
+        got, _spots = _spots, None
+    if not got:
+        return
+    items = tuple(got.items())
+    if cairo is None:
+        return cr.dots(items, _phase(t, *cr.at[:2]), ox, oy, S)
+    k, phase = cr.user_to_device_distance(S, 0)[0], _phase(t, *cr.user_to_device(ox, oy))   # k: screen pixels from dot to dot
+    d = max(1, round(k * 0.6))
+    if abs(k - round(k)) > 0.01:
+        for (i, j), col in lit(items, phase).items():
+            if col:
+                cr.set_source_rgb(*col)
+                cr.rectangle(ox + (i + 0.2) * S, oy + (j + 0.2) * S, S * 0.6, S * 0.6)
+                cr.fill()
+        return
+    surf, i, j = _lit_image(items, phase)
+    cr.save()
+    cr.translate(ox + i * S, oy + j * S)
+    cr.scale(S, S)
+    cr.rectangle(0, 0, surf.get_width(), surf.get_height())
+    cr.clip()
+    pat = cairo.SurfacePattern(surf)
+    pat.set_filter(cairo.FILTER_NEAREST)
+    cr.set_source(pat)
+    cr.mask(_dot_mask(round(k), d))
+    cr.restore()
+
+
+PHASES = 26                     # steps of the band of light, about one a frame
+
+
+def _phase(t, x, y):
+    """Where the light is for a figure at that place of the screen."""
+    return int((t * 1.1 - x * 0.0075 - y * 0.008) / math.tau * PHASES) % PHASES
+
+
+@functools.lru_cache(maxsize=4096)
+def lit(items, phase):
+    """{(column, row): (r, g, b), None: an eye} of a figure in that light."""
+    top = min(j for (_, j), _ in items)
+    tall, out = max(max(j for (_, j), _ in items) - top, 6), {}
+    for (i, j), col in items:
+        if col is None:
+            out[i, j] = None
+            continue
+        wave = (0.5 + 0.5 * math.sin(i * 0.15 + j * 0.32 - phase * math.tau / PHASES)) ** 3
+        white, level = 0.42 * (1 - (j - top) / tall) + 0.12 * wave, 0.8 + 0.2 * wave
+        out[i, j] = tuple((v + (1 - v) * white) * level for v in rgb(col)[:3])
+    return out
+
+
+@functools.lru_cache(maxsize=4096)
+def _lit_image(items, phase):
+    """The same as a tiny image, a pixel a dot, and the column and row of its corner."""
+    got = {at: col for at, col in lit(items, phase).items() if col}
+    x0, y0 = min(i for i, _ in got), min(j for _, j in got)
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(i for i, _ in got) - x0 + 1, max(j for _, j in got) - y0 + 1)
+    px, line = memoryview(surf.get_data()).cast("I"), surf.get_stride() // 4
+    for (i, j), col in got.items():
+        r, g, b = (min(255, round(v * 255)) for v in col)
+        px[(j - y0) * line + i - x0] = 0xFF000000 | r << 16 | g << 8 | b
+    del px
+    surf.mark_dirty()
+    return surf, x0, y0
+
+
+@functools.lru_cache(maxsize=32)
+def _dot_mask(k, d):
+    """A dot of d x d pixels in each square of k x k, without end; in units of k."""
+    tile = cairo.ImageSurface(cairo.FORMAT_ARGB32, k, k)
+    c = cairo.Context(tile)
+    c.rectangle((k - d) // 2, (k - d) // 2, d, d)
+    c.fill()
+    pat = cairo.SurfacePattern(tile)
+    pat.set_extend(cairo.EXTEND_REPEAT)
+    pat.set_filter(cairo.FILTER_NEAREST)
+    pat.set_matrix(cairo.Matrix(k, 0, 0, k))
+    return pat
+
+
+def speck(cr, x, y, w, h):
+    """A little rectangle of a figure that is not in a sprite: smoke, steam."""
+    if CAST == "dots" and cairo is not None:
+        x, y, w, h = x + w * 0.2, y + w * 0.2, w * 0.6, h - w * 0.4
+    cr.rectangle(x, y, w, h)
+    cr.fill()
+
+
 def grid(cr, ox, oy, rows, pal, dx=0, dy=0):
     """Pixel sprite from a cached tiny image, nearest-neighbour: crisp at any scale."""
+    if _spots is not None:
+        dx, dy = dx + round((ox - _corner[0]) / S), dy + round((oy - _corner[1]) / S)
+        _spots.update({(dx + i, dy + j): pal[ch] for j, row in enumerate(rows) for i, ch in enumerate(row) if ch in pal})
+        return None
     if cairo is None:
         return cr.sprite(rows, pal, ox + dx * S, oy + dy * S, S)
     surf = _sprite(tuple(rows), tuple(sorted(pal.items())))
@@ -809,7 +920,7 @@ def draw_critter(cr, ox, oy, name, mode, t, plain=False, rate=3.0):
     """mode: busy | idle | doze | wait. ox/oy = top-left of the 14x13 body grid.
     plain: sprites only -- no steam curl over the mug, no z letters (the look draws its own).
     rate: how fast a busy one works its arms (a critter's hands are draw_typing's)."""
-    if CAST == "claude":
+    if CAST != "critters":
         return draw_claude(cr, ox, oy, name, mode, t, plain, rate)
     body, acc_col, acc = look(name)
     pal = {"K": INK, "B": body, "b": shade(body), "W": "#ffffff", "E": INK,
@@ -851,7 +962,7 @@ def draw_critter(cr, ox, oy, name, mode, t, plain=False, rate=3.0):
 def draw_typing(cr, ox, oy, name, t, rate=6.0):
     """A busy critter's hands on the keys; drawn after its desk, so that they lie on it.
     (A Claude types with its own arms, see draw_claude.)"""
-    if CAST == "claude":
+    if CAST != "critters":
         return
     pal = {"K": INK, "B": look(name)[0]}
     j = int(t * rate) % 2
@@ -867,14 +978,22 @@ def draw_claude(cr, ox, oy, name, mode, t, plain=False, rate=3.0):
     coord = name.upper() == COORDINATOR
     if coord:
         body = CLAUDE_ORANGE
+    dots, tints = CAST == "dots", CAST == "dots" and TINTS
+    if tints:
+        body = tints["coord"] if coord else tints["body"][BODY_COLORS.index(body)]
+        acc_col = tints["acc"][ACC_COLORS.index(acc_col)]
     hat = None if acc is None else CLAUDE_HATS[ACCESSORIES.index(acc)]
     pal = {"K": INK, "B": body, "b": shade(body, 0.7), "W": "#ffffff", "E": INK, "A": acc_col,
            "a": shade(acc_col, 0.7), "G": "#3fae5a", "g": "#2c7d41", "H": "#6b7488"}
+    if dots:                                                # an eye is a hole, dark glasses are dim
+        pal.update({"E": None, "K": "#3a404c"}, **(tints["pal"] if tints else {}))
     tick = int(t * 3)
     nap = mode == "doze"
     rows = list(CLAUDE_NAP if nap else CLAUDE)
     if not nap and (int(t * 5) + sum(name.encode())) % 31 == 0:          # a blink
         rows[2] = rows[2].replace("E", "B")
+    if dots and not nap:                                    # a hole of one dot is too small to be an eye
+        rows = [row.replace("BEB", "EEB", 1)[::-1].replace("BEB", "EEB", 1)[::-1] for row in rows]
     top = 4 if nap else 3                                   # row of its head
     lift = (tick % 2) if mode == "wait" else 0              # hopping
     y = oy - lift * S
@@ -884,14 +1003,15 @@ def draw_claude(cr, ox, oy, name, mode, t, plain=False, rate=3.0):
         left, right = left - j, right - (1 - j)
     elif mode == "wait":
         right = top + (0 if lift else 1)                    # raised, waving
-    grid(cr, ox, y, rows, pal, 1, top)
-    grid(cr, ox, y, CLAUDE_ARM, pal, -1, left)
-    grid(cr, ox, y, CLAUDE_ARM, pal, 13, right)
-    if hat:
-        grid(cr, ox, y, hat[2], pal, hat[0], hat[1] + top - 3)
-    if mode == "idle":
-        mx, my = mug_at()
-        grid(cr, ox, oy, CLAUDE_MUG, {"K": "#8d9db5", "W": "#eef7ff"}, mx, my)
+    with figure(cr, ox, oy, t):
+        grid(cr, ox, y, rows, pal, 1, top)
+        grid(cr, ox, y, CLAUDE_ARM, pal, -1, left)
+        grid(cr, ox, y, CLAUDE_ARM, pal, 13, right)
+        if hat:
+            grid(cr, ox, y, hat[2], pal, hat[0], hat[1] + top - 3)
+        if mode == "idle":
+            mx, my = mug_at()
+            grid(cr, ox, oy, CLAUDE_MUG, {"K": "#8d9db5", "W": "#eef7ff"}, mx, my)
     if plain:
         return
     if mode == "idle":
@@ -966,29 +1086,29 @@ def draw_bot(cr, x, y, t, hover=False):
     cr.save()
     cr.translate(x, y)
     cr.scale(P / S, P / S)
-    grid(cr, 0, 0, THRONE, THRONE_PAL, 0, 3)
-    by = 3 - breathe
-    grid(cr, 0, 0, BOT, BOT_PAL, 4, by)
-    grid(cr, 0, 0, KING_CROWN, THRONE_PAL, 10, by - 3)
-    grid(cr, 0, 0, ARMRESTS, THRONE_PAL, 0, 11)
-    grid(cr, 0, 0, JOINT, JOINT_PAL, 20, by + 9)
+    by, seat, cloud = 3 - breathe, THRONE_PAL, BOT_PAL
+    if CAST == "dots":
+        seat, cloud = {**seat, **(TINTS["throne"] if TINTS else {})}, {**cloud, "E": None, "L": "#c9d1de"}
+    with figure(cr, 0, 0, t):
+        grid(cr, 0, 0, THRONE, seat, 0, 3)
+        grid(cr, 0, 0, BOT, cloud, 4, by)
+        grid(cr, 0, 0, KING_CROWN, seat, 10, by - 3)
+        grid(cr, 0, 0, ARMRESTS, seat, 0, 11)
+        grid(cr, 0, 0, JOINT, JOINT_PAL, 20, by + 9)
     cr.restore()
     ex, ey = 29, 3 - breathe + 9                    # ember cell (grid coordinates)
     glow = 0.65 + 0.35 * math.sin(t * 2.5)
     cr.set_source_rgba(*rgb("#ff5a1f", glow))
-    cr.rectangle(x + ex * P, y + ey * P, P, 2 * P)
-    cr.fill()
+    speck(cr, x + ex * P, y + ey * P, P, 2 * P)
     cr.set_source_rgba(*rgb("#ffd166", glow * 0.9))
-    cr.rectangle(x + ex * P, y + ey * P, P, P)
-    cr.fill()
+    speck(cr, x + ex * P, y + ey * P, P, P)
     for k in range(7):                              # smoke curl: one grey cell per row, drifting up
         ph = (t * 1.6 + k) % 7
         row = ey - 1 - int(ph)
         col = ex + round(math.sin(row * 0.9 + 1.5) * 1.2)
         a = 0.8 * (1 - ph / 7)
         cr.set_source_rgba(*rgb("#dde4f0", a))
-        cr.rectangle(x + col * P, y + row * P, P, P)
-        cr.fill()
+        speck(cr, x + col * P, y + row * P, P, P)
     if hover:
         cr.set_source_rgba(*rgb(CYAN, 0.8))
         cr.set_line_width(1.2)

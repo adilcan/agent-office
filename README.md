@@ -7,6 +7,8 @@ that need your attention.
 
 ![Terminal look](docs/terminal.png)
 
+![Dotted Claudes, the Koi palette and the koi](docs/dotted.png)
+
 | Orbital Lab look | The original critters |
 | --- | --- |
 | ![Orbital Lab](docs/orbital.png) | ![Critters](docs/critters.png) |
@@ -29,13 +31,13 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - The coordinator always sits first on deck. Drag any other session to another place, also between "on deck" and
   "resting": it is pinned there, whatever its state. A click on its pin (or right-click → Unpin) lets it go; the
   sessions without a pin fill the other places, most urgent first.
-- Two looks (`Terminal`, `Orbital Lab`) and two casts (`Claudes`, `Critters`), switched live
+- Two looks (`Terminal`, `Orbital Lab`) and three casts (`Claudes`, `Dotted Claudes`, `Critters`), switched live
   from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
 - Colours for the Terminal look, from the palette menu (`l` in a terminal): its own ("Classic"), or one of six palettes
   (Lotus, Koi, Fosfor, Amber, Buz, Kizil). By default it wears what the desktop wears, if that is the `lotus-look`
   theme, and changes along with it; on any other desktop that means Classic.
-- Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text, and
-  dive out of sight where it gets crowded. "Koi" in the palette menu (`k` in a terminal) sends them away.
+- With `Dotted Claudes` the sessions, the bot and its mailbox are drawn in dots like the koi, in the colours of the palette.
+- Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text. "Koi" in the palette menu (`k` in a terminal) sends them away.
 - The X button only minimizes; quit from the palette menu.
 - Your personal bot, a cloud on a throne, opens the ChatGPT desktop app (or another) when clicked and says "WE MAJOR"
   every five minutes. It is a mascot; it has no other job. Name it with `AGENT_OFFICE_BOT`
@@ -48,13 +50,14 @@ reads transcripts and runs a headless Claude; see its README.)
 ## Try it
 
 On Linux it needs Python 3 and GTK 4 with PyGObject (`python3-gi`, `gir1.2-gtk-4.0`, `python3-cairo`).
+With libadwaita (`gir1.2-adw-1`) its title bar is the one that GNOME's own apps have.
 
 ```sh
 python3 app.py --demo                      # a made-up office, reads nothing
 python3 tui.py --demo                      # the same in a terminal, needs only Python
 python3 mock.py out.png --demo             # the same office rendered to a PNG
 python3 mock.py out.png --demo --theme orbital --cast critters
-python3 mock.py out.png --demo --colors koi
+python3 mock.py out.png --demo --colors koi --cast dots
 python3 mock.py out.png --demo --koi 20    # with the koi, after they swam for 20 seconds
 ```
 
@@ -146,7 +149,7 @@ systemd-run --user --unit=agent-office --collect -p MemoryMax=300M python3 ~/age
 - From outside: `gapplication action io.github.adilcan.AgentOffice theme "'orbital'"`, `cast "'critters'"`, `colors "'koi'"`, `quit`.
 
 Tested on Ubuntu 26.04, GNOME 50 on Wayland, with Ptyxis as the terminal. About 3 % of one core
-while visible, roughly 10 % with the koi, none while hidden, about 100 MB of memory.
+while visible, roughly 10 % with the koi, none while hidden, about 130 MB of memory.
 
 ## macOS
 

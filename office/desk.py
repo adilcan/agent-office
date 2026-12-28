@@ -273,7 +273,7 @@ class Desk:
 
     def wear(self):
         self.stamp = palettes.stamp()               # first: a change while we read is a change
-        p = palettes.find(self.colors)
+        self.palette = p = palettes.find(self.colors)
         terminal.dye(p)
         self.pond.dye(koi.kinds(p), koi.rgb(terminal.BG))
         self.cache_key = None

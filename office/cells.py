@@ -104,6 +104,22 @@ def _near(v):
     return math.ceil(v - 0.5)
 
 
+@functools.lru_cache(maxsize=4096)
+def _dotted(items, phase, size, fx, fy):
+    """A dotted figure (render.figure) as [(row, column, character, colour)], its corner at block (fx, fy) of the first
+    cell: each block that is half full or more is a dot, but none where it has an eye."""
+    parts, got, full = {}, {}, max(1, round(SW / size)) * max(1, round(SH / size))
+    for (i, j), col in render.lit(items, phase).items():
+        parts.setdefault((fx + int((i + 0.5) * size // SW), fy + int((j + 0.5) * size // SH)), []).append(col)
+    for (bx, by), cols in parts.items():
+        if None not in cols and 2 * len(cols) >= full:
+            cell = got.setdefault((by // 4, bx // 2), [0, []])
+            cell[0] |= BRAILLE[by % 4 * 2 + bx % 2]
+            cell[1] += cols
+    return [(r, c, chr(0x2800 + bits), tuple(round(255 * sum(v) / len(cols)) for v in zip(*cols)))
+            for (r, c), (bits, cols) in got.items()]
+
+
 class Canvas:
     """cols x rows cells, each (character, colour, colour behind it, bold); "" after a wide character."""
 
@@ -212,6 +228,12 @@ class Canvas:
         bx, by = int(x // SW), int(y // SH)
         for i, j, col in _sampled(tuple(rows), tuple(sorted(pal.items())), size, x - bx * SW, y - by * SH):
             self._block(bx + i, by + j, col, 1)
+
+    def dots(self, items, phase, x, y, size):
+        ox, oy, g = self.at
+        bx, by = _near((ox + x * g) / SW), _near((oy + y * g) / SH)
+        for r, c, ch, col in _dotted(items, phase, round(size * g, 3), bx % 2, by % 4):
+            self._put(by // 4 + r, bx // 2 + c, ch, col)
 
     def box(self, c, r, w, h, color):
         """An empty box over what is there, with a border in that colour and nothing shining through."""

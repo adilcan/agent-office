@@ -32,6 +32,12 @@ gi.require_version("Graphene", "1.0")
 import cairo  # noqa: E402
 from gi.repository import Gdk, Gio, GLib, Graphene, Gtk  # noqa: E402
 
+try:                                # GNOME's own look for the title bar and the menus; the office does without, too
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw
+except (ValueError, ImportError):
+    Adw = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from office import render, themes  # noqa: E402
@@ -42,9 +48,9 @@ from office.model import Reader  # noqa: E402
 APP_ID = "io.github.adilcan.AgentOffice"
 
 
-# The title bar, 26 px instead of the theme's 47: small buttons, no minimum height. The last two
-# rules keep the theme's trick of a close button that reaches the window's edge.
-CSS = """
+# The title bar where there is no libadwaita, 26 px instead of the theme's 47: small buttons, no minimum height. The
+# last two rules keep the theme's trick of a close button that reaches the window's edge.
+SLIM = """
 headerbar.slim { min-height: 0; padding: 0 4px; }
 headerbar.slim .title { font-size: 0.9em; }
 headerbar.slim button { min-height: 0; min-width: 0; padding: 2px 5px; margin: 2px 0; }
@@ -54,6 +60,19 @@ headerbar.slim windowcontrols > button > image { min-height: 16px; min-width: 16
 headerbar.slim windowcontrols.end { margin-right: -4px; }
 headerbar.slim windowcontrols.end > button:last-child { padding-right: 4px; }
 """
+
+
+def bar_css(p):
+    """The title bar and the menus in a palette's colours, as a terminal does it; without one they are the desktop's."""
+    if not p:
+        return ""
+    bg, bar, box, line = p["ink"]
+    if Adw is None:
+        return f"headerbar {{ background: {bar}; color: {p['text']}; }}"
+    return (f":root {{ --window-bg-color: {bg}; --window-fg-color: {p['text']}; --headerbar-bg-color: {bar}; "
+            f"--headerbar-backdrop-color: {bar}; --headerbar-fg-color: {p['text']}; --headerbar-border-color: {line}; "
+            f"--popover-bg-color: {box}; --popover-fg-color: {p['text']}; "
+            f"--accent-color: {p['steps'][2]}; --accent-bg-color: {p['steps'][2]}; --accent-fg-color: {bg}; }}")
 
 
 def desktop_app(name):
@@ -99,13 +118,16 @@ class Water(Gtk.Widget):
 class OfficeWindow(Desk, Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Agent Office")
+        self.bar = Gtk.CssProvider()                                    # above the user's gtk.css, which is read only once
+        Gtk.StyleContext.add_provider_for_display(self.get_display(), self.bar, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
         self.start(demo.Reader() if DEMO else Reader())
         self.set_default_size(int(self.conf.get("width", 960)), int(self.conf.get("height", 760)))
         self.set_size_request(380, 300)
         self.theme = themes.get(self.conf.get("theme", themes.DEFAULT))
 
         hb = Gtk.HeaderBar()
-        hb.add_css_class("slim")
+        if Adw is None:
+            hb.add_css_class("slim")
         self.eye = Gtk.ToggleButton(icon_name="view-conceal-symbolic", active=self.private, has_frame=False,
                                     tooltip_text="Hide activity texts (Ctrl+H) — for screen sharing")
         self.eye.connect("toggled", lambda b: self.set_private(b.get_active()))
@@ -279,6 +301,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
     def set_colors(self, name):
         super().set_colors(name)
         self.colors_action.set_state(GLib.Variant("s", self.colors))
+
+    def wear(self):
+        super().wear()
+        self.bar.load_from_string(bar_css(self.palette))
 
     def set_koi(self, on):
         super().set_koi(on)
@@ -504,11 +530,15 @@ class App(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
-        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
-        css = Gtk.CssProvider()
-        css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
-                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        if Adw is not None:
+            Adw.init()
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        else:
+            Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
+            css = Gtk.CssProvider()
+            css.load_from_string(SLIM)
+            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                      Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         for name, call in (("theme", lambda w, v: w.set_theme(v)),     # gapplication action <id> theme "'name'"
                            ("cast", lambda w, v: w.set_cast(v)),        # ... cast "'critters'"
                            ("colors", lambda w, v: w.set_colors(v))):   # ... colors "'koi'"

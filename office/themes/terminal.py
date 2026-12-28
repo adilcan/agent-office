@@ -12,6 +12,7 @@ import functools
 import math
 import random
 import re
+import struct
 import unicodedata
 from dataclasses import dataclass, field
 
@@ -57,6 +58,20 @@ _CLASSIC = {name: globals()[name] for name in (
 def dye(p=None):
     """The colours of a palette (office/palettes.py) for all that the look draws from now on; None: its own."""
     globals().update(_shades(p) if p else _CLASSIC)
+    render.TINTS = _tints(p) if p else None
+
+
+def _tints(p):
+    """The dotted cast in a palette: its accents and what lies between them, the main one for the coordinator."""
+    mix, (s0, s1, s2, s3) = kit.mix, p["steps"]
+    ok, warn, red, cyan, blue, pink = (p[k] for k in ("ok", "warn", "red", "cyan", "blue", "magenta"))
+    return {
+        "coord": s2, "acc": [s2, s0, ok, warn, blue, pink],     # in the order of render.ACC_COLORS, BODY_COLORS
+        "body": [mix(pink, s3, 0.35), blue, ok, mix(warn, s3, 0.3), pink, mix(s2, warn, 0.5), s0, mix(s2, s3, 0.4),
+                 mix(blue, s1, 0.5), mix(s3, s2, 0.2), s1, mix(pink, s2, 0.4)],
+        "pal": {"G": ok, "g": kit.mix(ok, p["ink"][0], 0.35), "K": mix(p["ink"][3], p["dim"], 0.2), "H": p["dim"]},
+        "throne": {"Y": warn, "y": mix(warn, p["ink"][0], 0.4), "R": mix(s2, p["ink"][0], 0.45), "r": mix(s2, p["ink"][0], 0.65), "J": s0},
+        "mail": {"K": mix(s2, p["ink"][0], 0.4), "M": s2, "D": mix(s2, p["ink"][0], 0.75), "R": red, "P": p["dim"]}}
 
 
 def _shades(p):
@@ -566,27 +581,19 @@ class Terminal:
 
     def water(self, surf, L):
         """What the koi need to know (office/koi.py): columns, rows, for each row the cells with something in them
-        as bits, and those with a border only. surf is the static layer: with the background taken off and scaled down to a pixel a cell, an empty one is
-        black."""
-        if BG != "#000000":
-            bare = cairo.ImageSurface(cairo.FORMAT_RGB24, surf.get_width(), surf.get_height())
-            bare.set_device_scale(*surf.get_device_scale())
-            cr = cairo.Context(bare)
-            cr.set_source_surface(surf)
-            cr.paint()
-            cr.set_operator(cairo.OPERATOR_DIFFERENCE)
-            cr.set_source_rgb(*rgb(BG)[:3])
-            cr.paint()
-            surf = bare
-        small = cairo.ImageSurface(cairo.FORMAT_RGB24, L.cols, L.rows)
-        cr = cairo.Context(small)
-        cr.scale(1 / L.cw, 0.5 / L.cw)
-        cr.set_source_surface(surf, -L.ox * L.g, -L.oy * L.g)
-        cr.get_source().set_filter(cairo.FILTER_BEST)
-        cr.paint()
-        small.flush()
-        px, n = memoryview(small.get_data()).cast("I"), small.get_stride() // 4
-        rows = [sum(1 << c for c in range(L.cols) if px[r * n + c] & 0xffffff) for r in range(L.rows)]
+        as bits, and those with a border only. surf is the static layer: a cell where each pixel is background is empty.
+        All its lines of pixels are laid over each other as one long number, that is quick and misses nothing."""
+        surf.flush()
+        data, line, sf = memoryview(surf.get_data()), surf.get_stride(), round(surf.get_device_scale()[0])
+        night = int.from_bytes(struct.pack("=I", 0xFF000000 | int(BG[1:], 16)) * (line // 4), "little")
+        x0, y0, w, h = round(L.ox * L.g) * sf * 4, round(L.oy * L.g) * sf, L.cw * sf * 4, L.cw * sf * 2
+        rows, none = [], bytes(w)
+        for r in range(L.rows):
+            some = 0
+            for y in range(y0 + r * h, min(y0 + r * h + h, surf.get_height())):
+                some |= int.from_bytes(data[y * line:(y + 1) * line], "little") ^ night
+            some = some.to_bytes(line, "little")
+            rows.append(sum(1 << c for c in range(L.cols) if some[x0 + c * w:x0 + c * w + w] != none[:len(some) - x0 - c * w]))
         return L.cols, L.rows, [a | b for a, b in zip(rows, bits(self.live(L), L.cols, L.rows))], bits(self.borders(L), L.cols, L.rows)
 
     @staticmethod
@@ -725,7 +732,9 @@ class Terminal:
                     cr.save()
                     cr.translate(L.x(lc + 13), L.y(lr + 1) + 2 * L.u)
                     cr.scale(k, k)
-                    render.grid(cr, 0, 0, render.MAILBOX, render.MAILBOX_PAL)
+                    with render.figure(cr, 0, 0):
+                        render.grid(cr, 0, 0, render.MAILBOX, {**render.MAILBOX_PAL, **((render.TINTS or {}).get("mail", {}))}
+                                    if render.CAST == "dots" else render.MAILBOX_PAL)
                     cr.restore()
                     T.put(cr, L.x(lc + 16), L.y(lr + 1), "new", PINK)
 
@@ -954,8 +963,7 @@ class Terminal:
             for i in range(2):
                 ph = (t * 0.9 + i * 0.5) % 1
                 cr.set_source_rgba(*rgb("#d8d8d8", 0.8 * (1 - ph)))
-                cr.rectangle((mx + 1 + i) * P, (my - 2 - int(ph * 4)) * P, P, P)
-                cr.fill()
+                render.speck(cr, (mx + 1 + i) * P, (my - 2 - int(ph * 4)) * P, P, P)
 
     def _entry_live(self, cr, L, e, t, hovered):
         """A resting session's small critter: a mug while idle, asleep after 20 minutes."""

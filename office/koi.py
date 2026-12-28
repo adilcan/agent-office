@@ -1,6 +1,6 @@
 """Koi under the Terminal look: a few of them swim behind the office, drawn in braille dots (2 x 4 to a cell, one
 colour a cell). They never touch what is written: only empty cells show them, and they grow dim close to a text.
-They like open water. On their way from one pool to the next they dive below the crowded parts, out of sight.
+They like open water, but pass below the texts too, on their way from one pool to the next.
 
 Nothing to install for them: Pond.cells() gives characters. tui.py shows them as they are, the window (app.py)
 draws their dots with paint()."""
@@ -13,10 +13,11 @@ SPEED = 7.0                         # dots a second; a cell is 2 wide and 4 high
 TURN = 0.75                         # radians a second at most
 SWIM_S = 0.08                       # from one picture of them to the next
 REACH = 9                           # how far the water knows its distance to a text, in cells
-NEAR = (0.0, 0.1, 0.35, 0.6, 0.85)  # brightness by that distance (a row counts as two), 1 further away
+NEAR = (0.0, 0.5, 0.8)              # brightness by that distance (a row counts as two), 1 further away
 FADE_IN = 1.8                       # seconds from dark
 GLOW = 0.92                         # the brightest a koi gets: the texts stay in front
-CELLS_EACH, MOST = 330, 5           # one koi for so many cells of open water
+CELLS_EACH, MOST = 450, 9           # one koi for so many empty cells
+HIDES = 0.05                        # one of which no more than this part would show dives out of sight
 KINDS = (                           # (body from head to tail, patches): the evening colours, then two real ones
     (((150, 178, 255), (158, 136, 250), (232, 120, 214)), (255, 214, 236)),
     (((250, 238, 240), (246, 226, 232), (255, 196, 214)), (244, 104, 92)),
@@ -105,7 +106,7 @@ class Pond:
             near.append([(a[r] | a[r] << 1 | a[r] >> 1 | (b[r - 1] if r else 0) | (b[r + 1] if r + 1 < rows else 0)) & full
                          for r in range(rows)])
         self.near = near
-        n = cols * rows - sum(bin(v).count("1") for v in near[4])
+        n = cols * rows - sum(bin(v).count("1") for v in taken)
         n = min(MOST, max(min(len(self.fish), -(-n // CELLS_EACH)), n // CELLS_EACH, 2))     # none comes and goes at the limit
         if old != (cols, rows):
             sx, sy = cols / (old[0] or cols), rows / (old[1] or rows)
@@ -129,7 +130,7 @@ class Pond:
         """A place with open water, the best of a few."""
         spots = [(self.rnd.uniform(4, max(5, self.cols * 2 - 4)), self.rnd.uniform(4, max(5, self.rows * 4 - 4))) for _ in range(60)]
         return max(spots, key=lambda p: self.room(*p) + self.rnd.uniform(0, 1.5)
-                   - sum(2 for f in self.fish if math.dist(p, f.spine[0]) < f.long * 1.5))
+                   - sum(5 for f in self.fish if math.dist(p, f.goal or f.spine[0]) < f.long * 1.5))
 
     # ------------------------------------------------------------ swimming
     def step(self, dt):
@@ -158,7 +159,7 @@ class Pond:
                 x, y, last = x - gap * math.cos(a), y - gap * math.sin(a), a
                 spine.append((x, y))
             f.spine = spine
-            f.up += (max(0.0, min(1.0, (f.seen - 0.42) / 0.25)) - f.up) * min(1.0, dt * 1.6)
+            f.up += (max(0.0, min(1.0, (f.seen - HIDES) / 0.25)) - f.up) * min(1.0, dt * 1.6)
 
     def choose(self, f, x, y):
         """The turn, in radians a second, that leads to the best water."""
@@ -189,8 +190,9 @@ class Pond:
                 bit = BITS[int(y) & 3][int(x) & 1]
                 if not cell[0] & bit:
                     cell[0] |= bit
-                    for i in (0, 1, 2):
-                        cell[i + 1] += col[i]
+                    cell[1] += col[0]
+                    cell[2] += col[1]
+                    cell[3] += col[2]
                     cell[4] += 1
             shown = 0
             for (r, c), (bits, red, green, blue, n) in got.items():
