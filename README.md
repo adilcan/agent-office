@@ -39,7 +39,8 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - With `Dotted Claudes` the sessions, the bot and its mailbox are drawn in dots like the koi, in the colours of the palette.
 - Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text. "Koi" in the palette menu (`k` in a terminal) sends them away,
   "How many koi" (`K`) sets their number, up to 20 with `AGENT_OFFICE_KOI=20` or `"koi_count": 20` in the settings.
-- The X button only minimizes; quit from the palette menu.
+- The X button (and "Quit" in the panel icon's menu) only minimizes, so that no click ends it by accident. Do it again
+  while the window is minimized, or within 15 seconds after it came back, and it quits. So do Ctrl+Q and the palette menu.
 - Your personal bot, a cloud on a throne, opens the ChatGPT desktop app (or another) when clicked and says "WE MAJOR"
   every five minutes. It is a mascot; it has no other job. Name it with `AGENT_OFFICE_BOT`
   and give it another app with `AGENT_OFFICE_BOT_APP`, e.g. `Grok` (`--bot` and `--bot-app` in `macos/install.sh`).

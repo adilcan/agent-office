@@ -9,8 +9,10 @@ Mouse:  card / OPEN -> its Ptyxis tab;  inbox row -> its link / its session
         when it shows PASTE /compact, click -> tab to front with /compact on the clipboard
         right-click -> window menu (Always on Top, ...)
         X (or Alt+F4) does not quit: the window steps aside like a minimized one, the office keeps
-        running and its dock icon brings it back as it was. Quit is in the palette menu.
+        running and its dock icon brings it back as it was. A second time quits (AGAIN_S); so do
+        Ctrl+Q and the palette menu.
 Keys:   Ctrl+H hide/show the activity texts (screen sharing)
+        Ctrl+Q quit
         Ctrl+T next look (Ctrl+Shift+T previous); also the palette button in the title bar,
         which chooses the characters too: Claudes or the original critters, and the colours of Terminal.
         The looks live in office/themes/; the choices are kept in settings.json.
@@ -46,6 +48,7 @@ from office.desk import DEMO, FRAME_MS, HOLDS, POLL_MS, Desk, bot_desktop, claud
 from office.model import Reader  # noqa: E402
 
 APP_ID = "io.github.adilcan.AgentOffice"
+AGAIN_S, DOUBLE_S = 15, .6            # closing it again so soon after it came back (as long as the hint shows) quits; a double click is one
 
 
 # The title bar where there is no libadwaita, 26 px instead of the theme's 47: small buttons, no minimum height. The
@@ -180,7 +183,7 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         self.count_action.connect("activate", lambda a, v: self.set_koi_count(v.get_string()))
         self.add_action(self.count_action)
         hb.pack_end(Gtk.MenuButton(icon_name="preferences-desktop-appearance-symbolic", menu_model=menu, has_frame=False,
-                                   tooltip_text="Look and characters of the office (Ctrl+T: next look) · Quit"))
+                                   tooltip_text="Look and characters of the office (Ctrl+T: next look) · Quit (Ctrl+Q)"))
         self.set_titlebar(hb)
 
         self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
@@ -209,7 +212,9 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         over = Gtk.Overlay(child=self.area)
         over.add_overlay(self.water)
         self.set_child(over)
+        self.asked, self.again = 0.0, 0.0       # when it was last asked to close; until when once more means quit
         self.connect("close-request", self.on_close)
+        self.connect("notify::is-active", self.on_back)
         self._size_save = 0
         self.connect("notify::default-width", self.on_resized)
         self.connect("notify::default-height", self.on_resized)
@@ -428,6 +433,9 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         if keyval == Gdk.KEY_Escape and self.drag:
             self.drop_drag()
             return True
+        if state & Gdk.ModifierType.CONTROL_MASK and keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.get_application().leave()
+            return True
         if state & Gdk.ModifierType.CONTROL_MASK and keyval in (Gdk.KEY_h, Gdk.KEY_H):
             self.set_private(not self.private)
             return True
@@ -460,14 +468,26 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             save_conf(self.conf)
 
     def on_close(self, *_):
-        """X, Alt+F4, "Close" in the window menu or in the dock's: never the end of the office by
-        accident. The window steps aside like a minimized one -- the office keeps running, the dock
-        shows it as running, and a click there brings the window back as it was (place, size,
-        always on top). Quit is in the palette menu."""
+        """X, Alt+F4, "Close" in the window menu, "Quit" in the dock's (they all look the same from
+        here): never the end of the office by accident. The window steps aside like a minimized one --
+        the office keeps running, the dock shows it as running, and a click there brings the window
+        back as it was (place, size, always on top). Asked again while it is aside, or within
+        AGAIN_S after it came back, it was no accident: quit. A double click counts once."""
+        now, last = time.monotonic(), self.asked
+        self.asked = now
+        if now < self.again and now - last > DOUBLE_S:
+            self.get_application().leave()
+            return True
         self.save_size()
-        print("close requested: minimized, still running (Quit is in the palette menu)", flush=True)
+        print("close requested: minimized, still running (once more quits, or Ctrl+Q)", flush=True)
+        self.again = float("inf")
         self.minimize()
         return True
+
+    def on_back(self, *_):
+        if self.is_active() and self.again == float("inf"):
+            self.again = time.monotonic() + AGAIN_S
+            self.say("Still running · close it again, or Ctrl+Q, to quit")
 
     # ------------------------------------------------------------ actions
     def activation_token(self, info=None):
