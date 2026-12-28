@@ -25,6 +25,19 @@ KINDS = (                           # (body from head to tail, patches): the eve
 )
 
 
+def rgb(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def kinds(p):
+    """KINDS in the colours of a palette (office/palettes.py): one white with patches of the accent, and its company."""
+    if not p:
+        return KINDS
+    s0, s1, s2, s3 = map(rgb, p["steps"])
+    warm = tuple((a + b) // 2 for a, b in zip(s2, s3))
+    return ((s3, s3, warm), s2), ((s2, s2, warm), s3), ((s0, s1, s1), s3), ((s1, s1, s0), s2)
+
+
 def _width(u):
     """Half the width of the body at u, 0 the nose .. 1 where the tail fin starts, as a part of its widest."""
     return math.sin(math.pi * (0.02 + 0.98 * u) ** 0.62) ** 0.7 * (1 - 0.1 * u) + 0.16 * u
@@ -36,14 +49,15 @@ class Koi:
         self.half = self.long * 0.135
         self.pace = rnd.uniform(0.85, 1.15)
         spots = [(u + rnd.uniform(-0.04, 0.04), rnd.uniform(-0.5, 0.5), rnd.uniform(0.09, 0.14)) for u in (0.14, 0.43, 0.72)]
-        self.paint(*KINDS[kind % len(KINDS)], spots)
+        self.spots = spots
+        self.paint(*kind)
         self.a, self.bend, self.want = rnd.uniform(-math.pi, math.pi), 0.0, 0.0
         self.phase, self.think, self.goal, self.bored = rnd.uniform(0, 6), 0.0, None, 0.0
         self.up, self.seen = 0.0, 0.0                           # 0: too deep to be seen; how much of it is not hidden
         gap = self.long / (JOINTS - 1)
         self.spine = [(x - i * gap * math.cos(self.a), y - i * gap * math.sin(self.a)) for i in range(JOINTS)]
 
-    def paint(self, body, patch, spots):
+    def paint(self, body, patch):
         """What does not change as it swims. skin: for steps along the spine (joint, how far to the next one, [(dots
         to the side, colour)]), the colours of the fins."""
         (head, mid, tail), self.skin, steps = body, [], int(self.long * 1.25)
@@ -55,7 +69,7 @@ class Koi:
             wide, dots = self.half * _width(u), []
             n = max(1, round(wide * 1.3))
             for v in (j / n for j in range(-n, n + 1)):
-                spot = any((u - su) ** 2 + (0.14 * (v - sv)) ** 2 < sr * sr for su, sv, sr in spots)
+                spot = any((u - su) ** 2 + (0.14 * (v - sv)) ** 2 < sr * sr for su, sv, sr in self.spots)
                 dots.append((wide * v, [c * (1 - 0.35 * v * v) for c in (patch if spot else base)]))
             self.skin.append((k, u * (JOINTS - 1) - k, dots))
         self.fin = [[c * (0.78 - 0.045 * i) for c in tail] for i in range(8)]
@@ -67,8 +81,14 @@ class Pond:
         self.rnd = random.Random(seed)
         self.cols = self.rows = 0
         self.near, self.lines = [[]], []    # [distance][row]: a bit for each cell that is no further from a text
-        self.fish = []
+        self.fish, self.kinds, self.night = [], KINDS, (0, 0, 0)
         self.t = 0.0
+
+    def dye(self, kinds, night=(0, 0, 0)):
+        """night: the background, which they fade into."""
+        self.kinds, self.night = kinds, night
+        for i, f in enumerate(self.fish):
+            f.paint(*kinds[i % len(kinds)])
 
     # ------------------------------------------------------------ the water
     def water(self, cols, rows, taken, lines):
@@ -96,7 +116,7 @@ class Pond:
         del self.fish[n:]
         while len(self.fish) < n:
             x, y = self.pool()
-            self.fish.append(Koi(self.rnd, len(self.fish), x, y))
+            self.fish.append(Koi(self.rnd, self.kinds[len(self.fish) % len(self.kinds)], x, y))
 
     def room(self, x, y):
         """How far the nearest text is from a dot, 0 .. REACH; less than nothing outside."""
@@ -184,7 +204,8 @@ class Pond:
                 if level > 0.04:
                     white = shine * 0.15
                     out.append((r, c, chr(0x2800 + bits), tuple(
-                        min(255, round((v / n * (1 - white) + 255 * white) * level)) for v in (red, green, blue))))
+                        min(255, round((v / n * (1 - white) + 255 * white) * level + b * (1 - level)))
+                        for v, b in zip((red, green, blue), self.night))))
             f.seen = shown / len(got)
         return school
 

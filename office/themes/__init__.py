@@ -5,6 +5,7 @@
     draw_static(cr, L, off, compact, toast, private)    -> hit areas, topmost first
     draw_dynamic(cr, L, off, t, hover, major)           the animated layer, every frame
     places(L)                                           -> where the sessions sit, for pins.target()
+    drag()                                              -> colours of what is dragged: accent, box, text; or none
     water(surf, L)                                      -> its empty cells, for the koi; without it there are none
 
 cr is in design units (the caller scales by L.g). A hit area is (kind, obj, (x, y, w, h)) in
@@ -54,7 +55,7 @@ def other(failed):
 
 
 def render_png(theme, off, W, H, path, t=0.4, compact=None, toast="", private=False, scale=1.0,
-               major=0.0, hover=None, koi_after=0.0, seed=None):
+               major=0.0, hover=None, koi_after=0.0, seed=None, dye=(koi.KINDS,)):
     """One frame to a PNG, through the same calls the window makes. koi_after: the koi, after so many seconds."""
     import cairo
     L = theme.layout(W, H, off, private)
@@ -65,6 +66,7 @@ def render_png(theme, off, W, H, path, t=0.4, compact=None, toast="", private=Fa
     pond = None
     if koi_after and scale == 1 and hasattr(theme, "water"):
         pond = koi.Pond(seed)
+        pond.dye(*dye)
         pond.water(*theme.water(surf, L))
         for _ in range(int(koi_after / koi.SWIM_S)):
             pond.step(koi.SWIM_S)

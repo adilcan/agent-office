@@ -5,8 +5,9 @@ import os
 import sys
 import time
 
-from . import koi, pins, render
+from . import koi, palettes, pins, render
 from .model import REQUESTS
+from .themes import terminal
 
 DEMO = "--demo" in sys.argv[1:] or bool(os.environ.get("AGENT_OFFICE_DEMO"))   # made-up office, reads nothing
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -153,6 +154,11 @@ class Desk:
         render.set_cast(self.conf.get("cast"))
         self.koi = bool(self.conf.get("koi", True))
         self.pond, self.swam = koi.Pond(), 0.0      # when they last moved
+        self.colors = self.conf.get("colors")
+        if self.colors not in palettes.CHOICES:
+            self.colors = palettes.DESKTOP
+        self.cache, self.cache_key = None, None
+        self.wear()
         self.compact = Compact()
         self.pins = pins.clean(self.conf.get("pins"))
         self.off = self.read()
@@ -160,7 +166,6 @@ class Desk:
         self.drawn = self.off                       # what the hit areas were made from
         self.press, self.drag = None, None          # what the button went down on; (session, x, y) while dragged
         self.menu_sid = None
-        self.cache, self.cache_key = None, None
         self.hover = None
         self.toast, self.toast_until = "", 0
         self.t0 = time.monotonic()
@@ -192,6 +197,9 @@ class Desk:
         return max(0.0, min(1.0, el / 0.3, (MAJOR_S - el) / 0.6))
 
     def tick(self):
+        if self.colors == palettes.DESKTOP and palettes.stamp() != self.stamp:
+            self.wear()
+            self.redraw()
         mark = int(time.time() // MAJOR_EVERY_S)    # every 5 min on the clock, whether the inbox was read or not
         if mark != self.major_mark:
             self.major_mark = mark
@@ -254,6 +262,21 @@ class Desk:
             self.conf["cast"] = render.CAST
             save_conf(self.conf)
         self.redraw()
+
+    def set_colors(self, name):
+        """The Terminal look's: its own, a palette, or whichever the desktop has (office/palettes.py)."""
+        self.colors = name if name in palettes.CHOICES else palettes.DESKTOP
+        self.conf["colors"] = self.colors
+        save_conf(self.conf)
+        self.wear()
+        self.redraw()
+
+    def wear(self):
+        self.stamp = palettes.stamp()               # first: a change while we read is a change
+        p = palettes.find(self.colors)
+        terminal.dye(p)
+        self.pond.dye(koi.kinds(p), koi.rgb(terminal.BG))
+        self.cache_key = None
 
     def set_koi(self, on):
         """The koi behind the Terminal look (office/koi.py)."""

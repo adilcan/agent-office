@@ -44,18 +44,16 @@ if sys.platform == "darwin":
     from office import macos  # noqa: E402  first: it moves XDG_RUNTIME_DIR
 else:
     macos = None
-from office import cells, demo, kit, koi, model, pane, pins, render, tmux  # noqa: E402
+from office import cells, demo, kit, koi, model, palettes, pane, pins, render, tmux  # noqa: E402
 from office.desk import APP, DEMO, FRAME_MS, HOLDS, POLL_MS, WEB, Desk, bot_desktop, claude_link  # noqa: E402
 from office.themes import terminal  # noqa: E402
-from office.themes.terminal import AMBER, BRIGHT, CH, CW, DIM, FG  # noqa: E402
+from office.themes.terminal import CH, CW  # noqa: E402  (its colours change: terminal.AMBER, ...)
 
 BLOCKS = {"ghostty": (1, 2), "kitty": (0, 40), "foot": (1, 20), "VTE": (7800, 0)}   # draw the 2 x 4 blocks themselves since
 
 
 QUICK_S = 0.03                  # from a change to the next frame
 SSH = bool(os.environ.get("SSH_CONNECTION"))
-BANDS = [cells._blend(cells.NIGHT, (255,) * 3, a) for a in (0.06, 0.16)]     # behind what the pointer is on, and the keys
-BANDS.append(cells._blend(BANDS[0], (255,) * 3, 0.16))
 UNKNOWN = "tmux does not tell whether you are at this machine"
 TIP_S, GONE_S = 0.6, 15         # the pointer rests this long: a tooltip, for so long; it may have left the terminal
 OFFICE_MIN, PANE_MIN = 44, 80   # columns of the office beside a session, and of that; for less there are tabs
@@ -74,6 +72,7 @@ m               its menu
 o               the office's menu
 t               the other characters
 k               the koi: there or not
+l               the colours, a menu
 h, Ctrl+H       private mode: hide the texts
 U               unpin all sessions
 Ctrl+]          the keys to the open session, and back
@@ -467,7 +466,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             for hint in ("? keys", "?"):                    # at the end of the title, if that leaves room
                 x = min(sum(L.left), 50) - len(hint)
                 if x > 1 and all(c[0] == " " for c in self.cache.cells[0][x - 1:x + len(hint)]):
-                    self.cache.text(x * CW, 0, hint, DIM)
+                    self.cache.text(x * CW, 0, hint, terminal.DIM)
                     self.hits.append(("keys", None, (x * CW, 0, len(hint) * CW, CH)))
                     break
             self.drawn = self.off
@@ -494,7 +493,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             down = sum(b.r + getattr(b, "h", 2) > hi for b in self.L.blocks + self.L.rest)
             note = "  ".join([f"↑ {up} more above"] * bool(up) + [f"↓ {down} more below"] * bool(down)
                              + ["(wheel, PgUp, PgDn)  ? keys"])
-            view.text(0, self.room * CH, terminal.fit(" " + note, cols), AMBER)
+            view.text(0, self.room * CH, terminal.fit(" " + note, cols), terminal.AMBER)
         self.base = view, toast, hit
         if self.koi:
             self.pond.water(cols, self.room, *self.taken(view))
@@ -523,7 +522,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
     def taken(self, view):
         """The cells with something in them, a number for each row, also those that a sprite may move into; and those
         with a border."""
-        rows = [sum(1 << c for c, (ch, _, back, _) in enumerate(row) if ch != " " or back != cells.NIGHT and back not in BANDS)
+        rows = [sum(1 << c for c, (ch, _, back, _) in enumerate(row) if ch != " " or back != cells.NIGHT and back not in cells.BANDS)
                 for row in view.cells[:self.room]]
 
         def place(r):
@@ -559,7 +558,7 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         rows = [self.bar(w), *rows]
         if self.beside:
             line = cells.Canvas(1, 1)
-            line.text(0, 0, "┃" if self.typing else "│", AMBER if self.typing else DIM)
+            line.text(0, 0, "┃" if self.typing else "│", terminal.AMBER if self.typing else terminal.DIM)
             rows = [left + line.cells[0] + right for left, right in zip(self.view, rows)]
         self.screen.show(rows, cursor)
 
@@ -574,14 +573,14 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         if toast and self.typing and tab:                   # the office is not there to show it
             name = " " + toast
         for at, text, on in [(0, TAB, not self.typing)] * bool(tab) + [(tab, name, self.typing)]:
-            cv.set_source_rgba(*render.rgb(AMBER if on else terminal.OFF))
+            cv.set_source_rgba(*render.rgb(terminal.AMBER if on else terminal.OFF))
             cv.rectangle(at * CW, 0, (cols - at) * CW, CH)
             cv.fill()
-            cv.text(at * CW, 0, terminal.fit(text, cols - at - 3), terminal.BG if on else FG, on)
+            cv.text(at * CW, 0, terminal.fit(text, cols - at - 3), terminal.BG if on else terminal.FG, on)
         x = cols - terminal.cells(hint)
         if x < tab + terminal.cells(name) + 2:
             hint, x = "× ", cols - 2
-        cv.text(x * CW, 0, hint, terminal.BG if self.typing else FG)
+        cv.text(x * CW, 0, hint, terminal.BG if self.typing else terminal.FG)
         return cv.cells[0]
 
     def slide(self):
@@ -607,14 +606,14 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                 x0, y0, x1, y1 = (int(v // n) for v, n in zip(bar, (CW, CH, CW, CH)))
                 for r in range(y0, y1 + (x0 != x1)):
                     if self.head <= r - self.scroll < self.room:
-                        view.text(x0 * CW, (r - self.scroll) * CH, "━" * (x1 - x0) or "┃", AMBER, True)
+                        view.text(x0 * CW, (r - self.scroll) * CH, "━" * (x1 - x0) or "┃", terminal.AMBER, True)
             col, row = self.mouse or (0, 0)
-            self.box(view, col + 2, row + 1, [self.drag_label(s, at, slot)], AMBER)
+            self.box(view, col + 2, row + 1, [self.drag_label(s, at, slot)], terminal.AMBER)
         elif self.menu:
             m = self.menu
-            m.box = self.box(view, m.col, m.row, [label for label, _ in m.entries], AMBER, m.at, raw=True)
+            m.box = self.box(view, m.col, m.row, [label for label, _ in m.entries], terminal.AMBER, m.at, raw=True)
         elif self.help:
-            self.box(view, 2, 1, HELP.splitlines(), AMBER, raw=True)
+            self.box(view, 2, 1, HELP.splitlines(), terminal.AMBER, raw=True)
         elif hit and self.details:
             _, _, (x, y, w, h) = hit
             row = (y + h) // CH - (self.scroll if y >= self.head * CH else 0)
@@ -627,9 +626,9 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
                     self.box(view, col + 1, row + 1, text.splitlines(), above=1)
                     return
             if toast and terminal.cells(toast) > self.L.left[1]:
-                self.box(view, 0, view.rows, [toast], AMBER)
+                self.box(view, 0, view.rows, [toast], terminal.AMBER)
 
-    def box(self, view, col, row, lines, color=DIM, pick=None, above=0, raw=False):
+    def box(self, view, col, row, lines, color=None, pick=None, above=0, raw=False):
         """Lines in a box at that cell, or above the thing there; moved to where it fits. raw: cut, not wrapped.
         Returns its rectangle and the first line it shows."""
         room = min(72, view.cols - 4)
@@ -643,10 +642,10 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
         if row + h > view.rows and row - above - h >= 0:
             row -= above + h
         col, row = max(0, min(col, view.cols - w)), max(0, min(row, view.rows - h))
-        view.box(col, row, w, h, color)
+        view.box(col, row, w, h, color or terminal.DIM)
         for i, line in enumerate(lines[first:first + n]):
             on = first + i == pick
-            view.text((col + 2) * CW, (row + 1 + i) * CH, line, AMBER if on else BRIGHT if pick is not None else FG, on)
+            view.text((col + 2) * CW, (row + 1 + i) * CH, line, terminal.AMBER if on else terminal.BRIGHT if pick is not None else terminal.FG, on)
         return col, row, w, h, first
 
     # ------------------------------------------------------------ the mouse
@@ -748,11 +747,21 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             entries = [(mark(name == render.CAST) + label, lambda name=name: self.set_cast(name))
                        for name, label in render.CASTS.items()]
             entries += [(mark(self.koi) + "Koi", lambda: self.set_koi(not self.koi)),
+                        ("  Colours…", lambda: self.open_colors(col, row)),
                         (mark(self.private) + "Private mode", lambda: self.set_private(not self.private)),
                         ("  Unpin all sessions", self.unpin_all), ("  Keys", self.show_help),
                         ("  Quit Agent Office", self.leave)]
         self.menu = Menu(col, row, entries)
         self.redraw()
+
+    def open_colors(self, col, row):
+        self.menu = Menu(col, row, [(("● " if name == self.colors else "  ") + label, lambda name=name: self.set_colors(name))
+                                    for name, label in palettes.CHOICES.items()], list(palettes.CHOICES).index(self.colors))
+        self.redraw()
+
+    def wear(self):
+        super().wear()
+        cells.dusk()
 
     def in_menu(self, col, row, moved, up):
         m = self.menu
@@ -861,6 +870,8 @@ class Office(macos.Clicks if macos and not DEMO else Desk):
             self.say(f"Characters: {render.CASTS[render.CAST]}")
         elif key == "k":
             self.set_koi(not self.koi)
+        elif key == "l":
+            self.open_colors(2, 1)
         elif key == "U":
             self.unpin_all()
         elif key == "o":

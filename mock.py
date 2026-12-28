@@ -8,7 +8,8 @@ import argparse
 import random
 import time
 
-from office import demo, render, themes
+from office import demo, koi, palettes, render, themes
+from office.themes import terminal
 from office.model import Reader, Session
 
 ap = argparse.ArgumentParser()
@@ -24,6 +25,7 @@ ap.add_argument("--scale", type=float, default=1.0)
 ap.add_argument("--size", default="960x1040")
 ap.add_argument("--private", action="store_true")
 ap.add_argument("--hover", help="session name (or 'bot') to draw as hovered")
+ap.add_argument("--colors", default=palettes.CLASSIC, choices=list(palettes.CHOICES), help="of the Terminal look")
 ap.add_argument("--koi", type=float, default=0.0, metavar="S", help="with the koi, after they swam for S seconds")
 ap.add_argument("--seed", type=int, help="other koi, elsewhere")
 ap.add_argument("--t", type=float, default=0.4, help="animation time of the frame")
@@ -34,6 +36,7 @@ if a.list or not a.out:
     raise SystemExit
 
 render.set_cast(a.cast)
+terminal.dye(palettes.find(a.colors))
 now = time.time()
 if a.demo:
     off = demo.Reader(calm=a.calm).read(now)
@@ -58,7 +61,7 @@ W, H = (int(v) for v in a.size.split("x"))
 th = themes.get(a.theme)
 hover = a.hover and ("bot" if a.hover == "bot" else next((s.sid for s in off.sessions if s.name == a.hover), None))
 L, hits = themes.render_png(th, off, W, H, a.out, t=a.t, private=a.private, scale=a.scale,
-                            major=1.0 if a.major else 0.0, hover=hover, koi_after=a.koi, seed=a.seed)
+                            major=1.0 if a.major else 0.0, hover=hover, koi_after=a.koi, seed=a.seed, dye=(koi.kinds(palettes.find(a.colors)), koi.rgb(terminal.BG)))
 extra = " ".join(f"{k}={v}" for k in ("cols", "rows", "tier", "side", "wings")
                  if isinstance(v := getattr(L, k, None), (int, float, bool)))
 print(a.out, th.NAME, W, "x", H, f"g={L.g:.2f}", extra, f"hits={len(hits)}")

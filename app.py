@@ -12,7 +12,7 @@ Mouse:  card / OPEN -> its Ptyxis tab;  inbox row -> its link / its session
         running and its dock icon brings it back as it was. Quit is in the palette menu.
 Keys:   Ctrl+H hide/show the activity texts (screen sharing)
         Ctrl+T next look (Ctrl+Shift+T previous); also the palette button in the title bar,
-        which chooses the characters too: Claudes or the original critters.
+        which chooses the characters too: Claudes or the original critters, and the colours of Terminal.
         The looks live in office/themes/; the choices are kept in settings.json.
 """
 import os
@@ -35,7 +35,7 @@ from gi.repository import Gdk, Gio, GLib, Graphene, Gtk  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from office import render, themes  # noqa: E402
-from office import demo, koi  # noqa: E402
+from office import demo, koi, palettes  # noqa: E402
 from office.desk import DEMO, FRAME_MS, HOLDS, POLL_MS, Desk, bot_desktop, claude_link, save_conf  # noqa: E402
 from office.model import Reader  # noqa: E402
 
@@ -116,6 +116,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         for name, label in render.CASTS.items():
             casts.append(label, f"win.cast::{name}")
         casts.append("Koi", "win.koi")
+        colors = Gio.Menu()
+        for name, label in palettes.CHOICES.items():
+            colors.append(label, f"win.colors::{name}")
+        looks.append_submenu("Colours of Terminal", colors)
         places = Gio.Menu()
         places.append("Unpin all sessions", "win.unpin-all")
         for name, kind, call in (("unpin-all", None, lambda v: self.unpin_all()),
@@ -138,6 +142,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
                                                          GLib.Variant("s", render.CAST))
         self.cast_action.connect("activate", lambda a, v: self.set_cast(v.get_string()))
         self.add_action(self.cast_action)
+        self.colors_action = Gio.SimpleAction.new_stateful("colors", GLib.VariantType.new("s"),
+                                                           GLib.Variant("s", self.colors))
+        self.colors_action.connect("activate", lambda a, v: self.set_colors(v.get_string()))
+        self.add_action(self.colors_action)
         self.koi_action = Gio.SimpleAction.new_stateful("koi", None, GLib.Variant("b", self.koi))
         self.koi_action.connect("activate", lambda *_: self.set_koi(not self.koi))
         self.add_action(self.koi_action)
@@ -268,6 +276,10 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
             self.koi = False
             return []
 
+    def set_colors(self, name):
+        super().set_colors(name)
+        self.colors_action.set_state(GLib.Variant("s", self.colors))
+
     def set_koi(self, on):
         super().set_koi(on)
         self.koi_action.set_state(GLib.Variant("b", on))
@@ -351,7 +363,8 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         """The line where the dragged session would go, and its name at the pointer."""
         s, x, y = self.drag
         at, slot, bar = self.target(s, x, y)
-        cr.set_source_rgba(*render.rgb(render.AMBER))
+        mark, back, ink = getattr(self.theme, "drag", tuple)() or (render.AMBER, "#101010", "#eeeeee")
+        cr.set_source_rgba(*render.rgb(mark))
         if bar:
             cr.set_line_width(3)
             cr.move_to(*bar[:2])
@@ -362,12 +375,12 @@ class OfficeWindow(Desk, Gtk.ApplicationWindow):
         bx, by = max(4, min(x + 14, w - tw - 24)), max(4, min(y + 16, h - th - 16))
         self.box = bx, by, tw + 20, th + 12
         render.rrect(cr, bx, by, tw + 20, th + 12, 5)
-        cr.set_source_rgba(*render.rgb("#101010", 0.95))
+        cr.set_source_rgba(*render.rgb(back, 0.95))
         cr.fill_preserve()
-        cr.set_source_rgba(*render.rgb(render.AMBER))
+        cr.set_source_rgba(*render.rgb(mark))
         cr.set_line_width(1)
         cr.stroke()
-        render.text(cr, label, bx + 10, by + 6, 10, "#eeeeee", True)
+        render.text(cr, label, bx + 10, by + 6, 10, ink, True)
 
     # ------------------------------------------------------------ clicks and keys
     def on_motion(self, ctl, x, y):
@@ -497,7 +510,8 @@ class App(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         for name, call in (("theme", lambda w, v: w.set_theme(v)),     # gapplication action <id> theme "'name'"
-                           ("cast", lambda w, v: w.set_cast(v))):       # ... cast "'critters'"
+                           ("cast", lambda w, v: w.set_cast(v)),        # ... cast "'critters'"
+                           ("colors", lambda w, v: w.set_colors(v))):   # ... colors "'koi'"
             act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             act.connect("activate", lambda a, v, call=call: self.win and call(self.win, v.get_string()))
             self.add_action(act)

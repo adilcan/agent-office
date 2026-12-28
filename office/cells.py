@@ -8,7 +8,8 @@ import functools
 import math
 
 from . import render
-from .themes.terminal import BG, CH, CW, wcw
+from .themes import terminal
+from .themes.terminal import CH, CW, wcw
 
 SW, SH = CW // 2, CH // 4                   # a block: a cell has 2 x 4
 BRAILLE = (0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80)      # its dots, in the order of the blocks
@@ -21,7 +22,7 @@ def _rgb(c):
     return tuple(round(v * 255) for v in c[:3])
 
 
-NIGHT = _rgb(render.rgb(BG))
+NIGHT = BANDS = None                         # the background; it behind what the pointer is on, the keys, both
 
 
 def _octants():
@@ -48,6 +49,15 @@ def _far(a, b):
 def _weight(c):
     """How much it matters that a colour stays what it is: the black around a sprite, then a strong colour, then a grey."""
     return 256 if c == NIGHT else 64 + max(c) - min(c)
+
+
+def dusk():
+    """After terminal.dye(): the background is another."""
+    global NIGHT, BANDS
+    NIGHT, white = _rgb(render.rgb(terminal.BG)), (255,) * 3
+    band = _blend(NIGHT, white, 0.06)
+    BANDS = band, _blend(NIGHT, white, 0.16), _blend(band, white, 0.16)
+    blocks.cache_clear()
 
 
 @functools.lru_cache(maxsize=20000)
@@ -85,6 +95,9 @@ def _sampled(rows, pal, size, fx, fy):
                     got = out.setdefault((bx, by), {})
                     got[pal[ch]] = got.get(pal[ch], 0) + round(part, 3)
     return [(x, y, max(got, key=lambda c: (got[c], -sum(c)))) for (x, y), got in out.items() if sum(got.values()) >= 0.5]
+
+
+dusk()
 
 
 def _near(v):
@@ -202,7 +215,7 @@ class Canvas:
 
     def box(self, c, r, w, h, color):
         """An empty box over what is there, with a border in that colour and nothing shining through."""
-        col, back = _rgb(render.rgb(color)), _rgb(render.rgb("#101010"))
+        col, back = _rgb(render.rgb(color)), _rgb(render.rgb(terminal.BOX))
         for y in range(max(0, r), min(self.rows, r + h)):
             row = self.cells[y]
             if 0 < c < self.cols and not row[c][0]:         # it cuts a wide character in two

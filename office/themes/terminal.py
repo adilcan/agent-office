@@ -32,8 +32,8 @@ HEAD_ROWS, INBOX_ROWS, INBOX_MORE = 4, 4, 6     # rows of the header; inbox rows
 GRAPH_MIN, GRAPH_MAX = 12, 60       # width of the cpu graph in cells: two samples a cell
 HIDDEN = "•••••• (hidden — Ctrl+H)"
 
-# palette: a black screen, light text, pastel colours -- the ones of the first Terminal look,
-# a meter goes from green over yellow to red along its length
+# colours: a black screen, light text, pastel colours -- the ones of the first Terminal look, a meter goes from
+# green over yellow to red along its length. dye() puts those of a palette in their place, and these back.
 BG = "#000000"
 BRIGHT, FG, SOFT, DIM, FAINT, OFF = "#eeeeee", "#cccccc", "#a4a4a4", "#8c8c8c", "#5e5e5e", "#333333"
 GREEN, AMBER, RED = "#77ca9b", "#d8c56a", "#e05a5a"
@@ -48,6 +48,35 @@ COMPACT = {None: "compact", "armed": "confirm?", "wait": "saving…", "ready": "
            "error": "failed ✕"}
 COMPACT_COL = {"armed": RED, "error": RED, "ready": GREEN, "wait": CYAN}
 COMPACT_IDLE = "#a8668a"            # the control at rest: a word, not a button
+NAP, FLASH, BOX = "#c9ced6", "#f3e2ad", "#101010"   # a sleeper's name; the banner, every other time; a box on top
+_CLASSIC = {name: globals()[name] for name in (
+    "BG", "BRIGHT", "FG", "SOFT", "DIM", "FAINT", "OFF", "GREEN", "AMBER", "RED", "BLUE", "VIOLET", "PINK", "GOLD", "CYAN",
+    "FRAME", "TITLE", "STATE", "LOAD", "CTX", "KIND", "COMPACT_COL", "COMPACT_IDLE", "NAP", "FLASH", "BOX")}
+
+
+def dye(p=None):
+    """The colours of a palette (office/palettes.py) for all that the look draws from now on; None: its own."""
+    globals().update(_shades(p) if p else _CLASSIC)
+
+
+def _shades(p):
+    """One line colour for the frames, the accent only where the eye should go: the inbox, the coordinator."""
+    mix, (bg, box, _, edge), (s0, s1, s2, s3) = kit.mix, p["ink"], p["steps"]
+    text, dim, ok, warn, red, cyan, blue = (p[k] for k in ("text", "dim", "ok", "warn", "red", "cyan", "blue"))
+    line, violet = mix(edge, dim, 0.25), mix(blue, p["magenta"], 0.5)
+    return {
+        "BG": bg, "BRIGHT": mix(text, "#ffffff", 0.45), "FG": mix(text, dim, 0.12), "SOFT": mix(text, dim, 0.5),
+        "DIM": mix(dim, text, 0.15), "FAINT": mix(dim, bg, 0.35), "OFF": edge,
+        "GREEN": ok, "AMBER": warn, "RED": red, "BLUE": blue, "VIOLET": violet, "CYAN": cyan,
+        "PINK": s2, "GOLD": s3 if s2 == red else s2,
+        "FRAME": {"inbox": mix(line, s2, 0.45), "deck": line, "rest": line}, "TITLE": {"deck": s1, "rest": s0},
+        "STATE": {"busy": ok, "idle": blue, "doze": violet, "approval": red, "question": warn},
+        "LOAD": ((0.0, ok), (0.5, warn), (1.0, red)), "CTX": ((0.0, ok), (0.5, warn), (0.8, red), (1.0, red)),
+        "KIND": {"slack": ("S", violet), "gmail": ("M", red), "session": ("C", cyan)},
+        "COMPACT_COL": {"armed": red, "error": red, "ready": ok, "wait": cyan}, "COMPACT_IDLE": mix(dim, s2, 0.35),
+        "NAP": mix(text, dim, 0.25), "FLASH": s3, "BOX": box}
+
+
 AGE = re.compile(r"\s+·\s+(now|\d+[mhd])\Z")       # how story() ends what a session is doing
 
 SPINNER = [                         # braille spinner: dots as (column, row) in a 2x4 cell
@@ -516,6 +545,10 @@ class Terminal:
                 [(e.s, (L.x(e.c), L.y(e.r), e.w * CW, 2 * CH)) for e in L.rest], L.y(split))
 
     @staticmethod
+    def drag():
+        return None if BG == _CLASSIC["BG"] else (AMBER, BOX, BRIGHT)
+
+    @staticmethod
     def live(L):
         """The parts the dynamic layer draws in, whatever it draws there: (column, row, width, height) in cells."""
         return ([part for part in (L.graph, L.bot) if part] + [(k.c, k.r, L.swc, k.h) for k in L.blocks]
@@ -533,7 +566,18 @@ class Terminal:
 
     def water(self, surf, L):
         """What the koi need to know (office/koi.py): columns, rows, for each row the cells with something in them
-        as bits, and those with a border only. surf is the static layer: scaled down to a pixel a cell, an empty one stays black."""
+        as bits, and those with a border only. surf is the static layer: with the background taken off and scaled down to a pixel a cell, an empty one is
+        black."""
+        if BG != "#000000":
+            bare = cairo.ImageSurface(cairo.FORMAT_RGB24, surf.get_width(), surf.get_height())
+            bare.set_device_scale(*surf.get_device_scale())
+            cr = cairo.Context(bare)
+            cr.set_source_surface(surf)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_DIFFERENCE)
+            cr.set_source_rgb(*rgb(BG)[:3])
+            cr.paint()
+            surf = bare
         small = cairo.ImageSurface(cairo.FORMAT_RGB24, L.cols, L.rows)
         cr = cairo.Context(small)
         cr.scale(1 / L.cw, 0.5 / L.cw)
@@ -608,9 +652,10 @@ class Terminal:
                 x += T.put(cr, x, L.y(r), txt, tcol, bold) * CW
 
     @staticmethod
-    def _meter(cr, L, col, row, n, pct, stops=LOAD):
+    def _meter(cr, L, col, row, n, pct, stops=None):
         """n block cells, as many lit as pct says, coloured by their place along the meter. On
         whole pixels, so that they all look the same."""
+        stops = stops or LOAD
         lit = 0 if pct <= 0 else max(1, round(min(pct, 100) / 100 * n))
         cw, u = L.cw, L.u
         gap = 2 if cw >= 6 else 1
@@ -801,7 +846,7 @@ class Terminal:
                 room -= 2
             if s.clients:
                 room -= 2
-            x = nx + T.put(cr, L.x(nx), y, fit(name, room), "#c9ced6" if m == "doze" else BRIGHT, True)
+            x = nx + T.put(cr, L.x(nx), y, fit(name, room), NAP if m == "doze" else BRIGHT, True)
             if s.sid in L.pinned:
                 self._pin(cr, L, s, x + 1, e.r, hits)
                 x += 2
@@ -960,7 +1005,7 @@ class Terminal:
         cr.set_source_rgba(*rgb(BG, a))                     # what the static layer drew there steps aside
         cr.rectangle(L.x(c), L.y(r), w * CW, h * CH)
         cr.fill()
-        col = GOLD if int(t * 2) % 2 else "#f3e2ad"
+        col = GOLD if int(t * 2) % 2 else FLASH
         if not big:
             msg = fit(f" {msg} ", w)
             x, y = L.x(c + (w - len(msg)) // 2), L.y(r + (h - 1) // 2)
