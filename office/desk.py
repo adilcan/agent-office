@@ -158,7 +158,7 @@ class Desk:
         if self.koi_count == 0:
             self.koi, self.koi_count = False, None
         self.pond.many(self.koi_count)
-        self.colors = self.conf.get("colors")
+        self.colors = palettes.now(self.conf.get("colors"))
         if self.colors not in palettes.CHOICES:
             self.colors = palettes.DESKTOP
         self.cache, self.cache_key = None, None
@@ -269,6 +269,7 @@ class Desk:
 
     def set_colors(self, name):
         """The Terminal look's: its own, a palette, or whichever the desktop has (office/palettes.py)."""
+        name = palettes.now(name)
         self.colors = name if name in palettes.CHOICES else palettes.DESKTOP
         self.conf["colors"] = self.colors
         save_conf(self.conf)

@@ -34,7 +34,7 @@ All screenshots show the built-in demo office (`--demo`), not real sessions.
 - Two looks (`Terminal`, `Orbital Lab`) and three casts (`Claudes`, `Dotted Claudes`, `Critters`), switched live
   from the palette button in the title bar or with Ctrl+T. Ctrl+H hides all texts (screen sharing).
 - Colours for the Terminal look, from the palette menu (`l` in a terminal): its own ("Classic"), or one of six palettes
-  (Lotus, Koi, Fosfor, Amber, Buz, Kizil). By default it wears what the desktop wears, if that is the `lotus-look`
+  (Lotus, Koi, Phosphor, Amber, Ice, Crimson). By default it wears what the desktop wears, if that is the `lotus-look`
   theme, and changes along with it; on any other desktop that means Classic.
 - With `Dotted Claudes` the sessions, the bot and its mailbox are drawn in dots like the koi, in the colours of the palette.
 - Koi swim behind the Terminal look, drawn in braille dots. They only show in empty cells, never over a text. "Koi" in the palette menu (`k` in a terminal) sends them away,
